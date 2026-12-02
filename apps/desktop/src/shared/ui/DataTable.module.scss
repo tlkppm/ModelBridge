@@ -90,6 +90,33 @@
   }
 }
 
+.expandColumn {
+  width: 58px;
+  min-width: 58px;
+  padding: 0 8px !important;
+  text-align: center !important;
+}
+
+.expandButton {
+  padding: 4px 6px;
+  color: var(--vscode-descriptionForeground);
+  background: transparent;
+  border: 1px solid var(--vscode-sideBar-border);
+  border-radius: 4px;
+  font-size: type.$font-size-2xs;
+  cursor: pointer;
+
+  &:hover { color: var(--vscode-foreground); background: var(--vscode-list-hoverBackground); }
+}
+
+.expandedRow td {
+  height: auto;
+  max-width: none;
+  padding: 0;
+  white-space: normal;
+  background: var(--vscode-editor-background);
+}
+
 .stickyRight {
   position: sticky;
   right: 0;

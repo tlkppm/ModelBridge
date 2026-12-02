@@ -26,11 +26,7 @@ export function TabSettingsCard({
   onCancel: () => void;
   onSave: () => void;
 }) {
-  const modeLabel = (mode: TabMode) => {
-    if (mode === "public") return t("使用公益服务");
-    if (mode === "direct") return t("直连");
-    return t("自定义");
-  };
+  const modeLabel = (mode: TabMode) => mode === "direct" ? t("直连") : t("自定义");
   const action = editing ? (
     <div className={styles.actionGroup}>
       <Button size="small" disabled={saving} onClick={onCancel}>{t("取消")}</Button>
@@ -55,7 +51,6 @@ export function TabSettingsCard({
             value={draft.mode}
             ariaLabel={t("TAB 选择")}
             options={[
-              { value: "public", label: t("使用公益服务") },
               { value: "direct", label: t("直连") },
               { value: "custom", label: t("自定义") },
             ]}

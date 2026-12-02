@@ -394,6 +394,7 @@ mod tests {
                 sort_order: 0,
                 display_name: "Test Model".into(),
                 group_name: None,
+                provider_id: None,
                 model_type: ModelType::OpenAi,
                 base_url: "https://example.com/v1/chat/completions".into(),
                 use_full_url: true,

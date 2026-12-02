@@ -58,6 +58,12 @@ const calls: LlmCall[] = Array.from({ length: 24 }, (_, index) => {
     status: failed ? "failed" : "completed",
     finish_reason: failed ? null : "stop",
     created_at_ms: FIXED_NOW - index * 3 * 60_000,
+    request_started_at_ms: FIXED_NOW - index * 3 * 60_000,
+    response_headers_at_ms: FIXED_NOW - index * 3 * 60_000 + 210 + index * 13,
+    first_event_at_ms: FIXED_NOW - index * 3 * 60_000 + 240 + index * 13,
+    first_text_at_ms: FIXED_NOW - index * 3 * 60_000 + 370 + index * 17,
+    first_valid_response_at_ms: FIXED_NOW - index * 3 * 60_000 + 290 + index * 15,
+    queue_ms: 30 + index * 2,
     ttfb_ms: 210 + index * 13,
     ttfr_ms: 290 + index * 15,
     ttft_ms: 370 + index * 17,
@@ -70,6 +76,10 @@ const calls: LlmCall[] = Array.from({ length: 24 }, (_, index) => {
     reasoning_tokens: index % 2 === 0 ? 420 + index * 11 : null,
     message_count: 14 + (index % 8),
     tool_count: 3 + (index % 5),
+    request_bytes: 12_000 + index * 400,
+    response_bytes: failed ? 800 : 8_000 + index * 220,
+    stream_event_count: failed ? 2 : 16 + index,
+    usage: null,
     http_status: failed ? 429 : 200,
     error_kind: failed ? "provider_rate_limit" : null,
     error_message: failed ? "Mock provider rate limit" : null,
@@ -110,8 +120,8 @@ let proxySettings: ProxySettings = {
   username: "",
   has_password: false,
 };
-let tabSettings: TabSettings = { mode: "public", address: "" };
-let storage: StatisticsStorage = { call_count: calls.length, trace_count: calls.length };
+let tabSettings: TabSettings = { mode: "direct", address: "" };
+let storage: StatisticsStorage = { call_count: calls.length, trace_count: calls.length, database_bytes: 12_400_000, detail_bytes: 4_800_000, compressed_bytes: 2_100_000 };
 
 export function installDemoApi() {
   const nativeFetch = window.fetch.bind(window);
@@ -206,7 +216,7 @@ export function installDemoApi() {
     if (path === "/settings/storage/statistics" && method === "GET") return json(storage);
     if (path === "/settings/storage/statistics") {
       const scope = (body as { scope?: string } | null)?.scope ?? "details";
-      storage = scope === "all" ? { call_count: 0, trace_count: 0 } : storage;
+      storage = scope === "all" ? { call_count: 0, trace_count: 0, database_bytes: 0, detail_bytes: 0, compressed_bytes: 0 } : storage;
       return json(storage);
     }
     if (path === "/settings/proxy" && method === "GET") return json(proxySettings);
@@ -328,6 +338,7 @@ function createModel({ hash, order, name, type, url, modelId, endpoint = "/v1/re
     sort_order: order,
     display_name: name,
     group_name: null,
+    provider_id: null,
     type,
     base_url: url,
     use_full_url: false,

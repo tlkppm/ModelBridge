@@ -6,7 +6,7 @@ use crate::{
     Result,
 };
 
-use super::{now_ms, Store};
+use super::{compression, now_ms, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContextUsageAnchor {
@@ -105,17 +105,18 @@ impl Store {
         body: &serde_json::Value,
         detailed: bool,
     ) -> Result<()> {
-        let body_json = serde_json::to_string(body)?;
-        let headers_json = detailed
-            .then(|| serde_json::to_string(headers))
-            .transpose()?;
+        let body_json = serde_json::to_vec(body)?;
         let _write = self.writes.lock().await;
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if detailed {
-            sqlx::query("INSERT INTO llm_call_requests(call_id, headers_json, body_json, byte_count) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM llm_calls WHERE call_id = ?)")
+            let headers = compression::encode(&serde_json::to_vec(headers)?)?;
+            let body = compression::encode(&body_json)?;
+            sqlx::query("INSERT INTO llm_call_requests(call_id, headers_data, body_data, headers_encoding, body_encoding, byte_count) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM llm_calls WHERE call_id = ?)")
                 .bind(call_id)
-                .bind(headers_json)
-                .bind(&body_json)
+                .bind(&headers.data)
+                .bind(&body.data)
+                .bind(headers.encoding)
+                .bind(body.encoding)
                 .bind(body_json.len() as i64)
                 .bind(call_id)
                 .execute(&mut *transaction)
@@ -184,12 +185,14 @@ impl Store {
                 let data = chunk.data.as_deref().ok_or_else(|| {
                     crate::Error::Store("detailed LLM chunk is missing payload data".into())
                 })?;
-                sqlx::query("INSERT INTO llm_call_response_chunks(call_id, seq, received_offset_ms, data, byte_count) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM llm_calls WHERE call_id = ?)")
+                let encoded = compression::encode(data)?;
+                sqlx::query("INSERT INTO llm_call_response_chunks(call_id, seq, received_offset_ms, data, byte_count, encoding) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM llm_calls WHERE call_id = ?)")
                     .bind(call_id)
                     .bind(chunk.seq)
                     .bind(chunk.elapsed_ms)
-                    .bind(data)
+                    .bind(&encoded.data)
                     .bind(chunk.byte_count as i64)
+                    .bind(encoded.encoding)
                     .bind(call_id)
                     .execute(&mut *transaction)
                     .await?;
@@ -322,15 +325,22 @@ impl Store {
 
     pub async fn llm_call_request(&self, call_id: &str) -> Result<Option<LlmCallRequest>> {
         let row = sqlx::query(
-            "SELECT headers_json, body_json, byte_count FROM llm_call_requests WHERE call_id = ?",
+            "SELECT headers_data, body_data, headers_encoding, body_encoding, byte_count
+             FROM llm_call_requests WHERE call_id = ?",
         )
         .bind(call_id)
         .fetch_optional(&self.pool)
         .await?;
         row.map(|row| {
+            let headers_data: Vec<u8> = row.try_get("headers_data")?;
+            let body_data: Vec<u8> = row.try_get("body_data")?;
+            let headers_encoding: String = row.try_get("headers_encoding")?;
+            let body_encoding: String = row.try_get("body_encoding")?;
+            let headers = compression::decode(&headers_data, &headers_encoding)?;
+            let body = compression::decode(&body_data, &body_encoding)?;
             Ok(LlmCallRequest {
-                headers: serde_json::from_str(row.try_get("headers_json")?)?,
-                body: serde_json::from_str(row.try_get("body_json")?)?,
+                headers: serde_json::from_slice(&headers)?,
+                body: serde_json::from_slice(&body)?,
                 byte_count: row.try_get("byte_count")?,
             })
         })
@@ -338,7 +348,7 @@ impl Store {
     }
 
     pub async fn llm_call_chunks(&self, call_id: &str) -> Result<Vec<LlmCallResponseChunk>> {
-        let rows = sqlx::query("SELECT seq, received_offset_ms, data, byte_count FROM llm_call_response_chunks WHERE call_id = ? ORDER BY seq")
+        let rows = sqlx::query("SELECT seq, received_offset_ms, data, byte_count, encoding FROM llm_call_response_chunks WHERE call_id = ? ORDER BY seq")
             .bind(call_id)
             .fetch_all(&self.pool)
             .await?;
@@ -347,7 +357,12 @@ impl Store {
                 Ok(LlmCallResponseChunk {
                     seq: row.try_get("seq")?,
                     received_offset_ms: row.try_get("received_offset_ms")?,
-                    data: String::from_utf8_lossy(&row.try_get::<Vec<u8>, _>("data")?).into_owned(),
+                    data: {
+                        let compressed: Vec<u8> = row.try_get("data")?;
+                        let encoding: String = row.try_get("encoding")?;
+                        String::from_utf8_lossy(&compression::decode(&compressed, &encoding)?)
+                            .into_owned()
+                    },
                     byte_count: row.try_get("byte_count")?,
                 })
             })

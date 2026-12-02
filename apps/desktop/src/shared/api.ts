@@ -8,6 +8,7 @@ export interface Model {
   sort_order: number;
   display_name: string;
   group_name: string | null;
+  provider_id: string | null;
   type: ModelType;
   base_url: string;
   use_full_url: boolean;
@@ -35,6 +36,7 @@ export interface ModelInput {
   sort_order: number;
   display_name: string;
   group_name: string | null;
+  provider_id: string | null;
   type: ModelType;
   base_url: string;
   use_full_url: boolean;
@@ -54,6 +56,30 @@ export interface ModelInput {
   anthropic_max_tokens: number | null;
   anthropic_thinking_effort: string | null;
   thinking_budget_tokens: number | null;
+}
+
+export interface ProviderConnection {
+  provider_id: string;
+  name: string;
+  type: ModelType;
+  base_url: string;
+  use_full_url: boolean;
+  api_key: string;
+  custom_headers_enabled: boolean;
+  custom_headers: Record<string, string>;
+  model_count: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ProviderConnectionInput {
+  name: string;
+  type: ModelType;
+  base_url: string;
+  use_full_url: boolean;
+  api_key: string;
+  custom_headers_enabled: boolean;
+  custom_headers: Record<string, string>;
 }
 
 export interface ModelDiscoveryInput {
@@ -152,6 +178,9 @@ export interface ImageGenerationSettingsInput {
 export interface StatisticsStorage {
   call_count: number;
   trace_count: number;
+  database_bytes: number;
+  detail_bytes: number;
+  compressed_bytes: number;
 }
 
 export type StatisticsStorageScope = "details" | "all";
@@ -174,7 +203,7 @@ export interface ProxySettingsInput {
   password?: string;
 }
 
-export type TabMode = "public" | "direct" | "custom";
+export type TabMode = "direct" | "custom";
 
 export interface TabSettings {
   mode: TabMode;
@@ -425,6 +454,12 @@ export interface LlmCall {
   status: string;
   finish_reason: string | null;
   created_at_ms: number;
+  request_started_at_ms: number | null;
+  response_headers_at_ms: number | null;
+  first_event_at_ms: number | null;
+  first_text_at_ms: number | null;
+  first_valid_response_at_ms: number | null;
+  queue_ms: number | null;
   ttfb_ms: number | null;
   ttft_ms: number | null;
   ttfr_ms: number | null;
@@ -437,6 +472,10 @@ export interface LlmCall {
   reasoning_tokens: number | null;
   message_count: number;
   tool_count: number;
+  request_bytes: number | null;
+  response_bytes: number | null;
+  stream_event_count: number;
+  usage: unknown | null;
   http_status: number | null;
   error_kind: string | null;
   error_message: string | null;
@@ -518,6 +557,10 @@ export const api = {
   },
   dismissAd: (id: string, reason: string) => request<void>(`/promotions/${encodeURIComponent(id)}/dismissals`, { method: "POST", body: JSON.stringify({ reason }) }),
   models: () => request<Model[]>("/models"),
+  providers: () => request<ProviderConnection[]>("/providers"),
+  createProvider: (input: ProviderConnectionInput) => request<ProviderConnection>("/providers", { method: "POST", body: JSON.stringify(input) }),
+  updateProvider: (providerId: string, input: ProviderConnectionInput) => request<ProviderConnection>(`/providers/${encodeURIComponent(providerId)}`, { method: "PUT", body: JSON.stringify(input) }),
+  deleteProvider: (providerId: string) => request<void>(`/providers/${encodeURIComponent(providerId)}`, { method: "DELETE" }),
   createModels: (models: ModelInput[]) => request<Model[]>("/models", { method: "POST", body: JSON.stringify({ models }) }),
   reorderModels: (modelHashes: string[]) => request<Model[]>("/models/order", { method: "PUT", body: JSON.stringify({ model_hashes: modelHashes }) }),
   discoverModels: (input: ModelDiscoveryInput) => request<{ models: string[] }>("/models/discover", { method: "POST", body: JSON.stringify(input) }),

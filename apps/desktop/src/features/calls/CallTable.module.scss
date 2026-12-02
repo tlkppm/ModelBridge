@@ -10,3 +10,30 @@
 
 .completed { color: #56b870; }
 .failed { color: var(--vscode-errorForeground, #f48771); }
+
+.expandedDetails {
+  display: grid;
+  gap: 12px;
+  padding: 14px 18px 16px 76px;
+  border-top: 1px solid var(--vscode-sideBar-border);
+}
+
+.expandedGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(180px, 1fr));
+  gap: 8px 20px;
+
+  > div { min-width: 0; display: grid; gap: 3px; }
+  span { color: var(--vscode-descriptionForeground); font-size: type.$font-size-2xs; }
+  code { overflow: hidden; color: var(--vscode-foreground); font-size: type.$font-size-xs; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+.detailsButton {
+  justify-self: start;
+  padding: 4px 9px;
+  color: var(--vscode-textLink-foreground);
+  background: transparent;
+  border: 1px solid var(--vscode-sideBar-border);
+  border-radius: 4px;
+  cursor: pointer;
+}

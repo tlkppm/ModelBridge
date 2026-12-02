@@ -11,7 +11,7 @@ use crate::{
 use super::{now_ms, Store};
 
 const MODEL_COLUMNS: &str = r#"
-    model_hash, sort_order, display_name, group_name, model_type, base_url, use_full_url, api_key, tooltip_data,
+    model_hash, sort_order, display_name, group_name, provider_id, model_type, base_url, use_full_url, api_key, tooltip_data,
     model_id, reasoning_effort, openai_endpoint, openai_extra_params_enabled,
     openai_extra_params_json, custom_headers_enabled, custom_headers_json,
     anthropic_extra_params_enabled, anthropic_extra_params_json, context_window_tokens,
@@ -53,6 +53,11 @@ impl Store {
         let mut normalized = Vec::with_capacity(inputs.len());
         let mut hashes = HashSet::with_capacity(inputs.len());
         for input in inputs {
+            if let Some(provider_id) = input.provider_id.as_deref() {
+                if self.provider_connection(provider_id).await?.is_none() {
+                    return Err(Error::RunNotFound(format!("provider {provider_id}")));
+                }
+            }
             let input = normalize_model_input(input)?;
             let hash = model_hash(&input)?;
             if !hashes.insert(hash.clone()) {
@@ -82,6 +87,11 @@ impl Store {
         let mut normalized = Vec::with_capacity(inputs.len());
         let mut hashes = HashSet::with_capacity(inputs.len());
         for input in inputs {
+            if let Some(provider_id) = input.provider_id.as_deref() {
+                if self.provider_connection(provider_id).await?.is_none() {
+                    return Err(Error::RunNotFound(format!("provider {provider_id}")));
+                }
+            }
             let input = normalize_model_input(input)?;
             let hash = model_hash(&input)?;
             if hashes.insert(hash.clone()) {
@@ -110,6 +120,11 @@ impl Store {
             .model(current_hash)
             .await?
             .ok_or_else(|| Error::RunNotFound(format!("model {current_hash}")))?;
+        if let Some(provider_id) = input.provider_id.as_deref() {
+            if self.provider_connection(provider_id).await?.is_none() {
+                return Err(Error::RunNotFound(format!("provider {provider_id}")));
+            }
+        }
         let input = normalize_model_input(input)?;
         let next_hash = model_hash(&input)?;
         let now = now_ms();
@@ -123,7 +138,7 @@ impl Store {
         }
         let result = sqlx::query(
             r#"UPDATE model_configs SET
-                model_hash = ?, sort_order = ?, display_name = ?, group_name = ?, model_type = ?, base_url = ?,
+                model_hash = ?, sort_order = ?, display_name = ?, group_name = ?, provider_id = ?, model_type = ?, base_url = ?,
                 use_full_url = ?, api_key = ?, tooltip_data = ?, model_id = ?, reasoning_effort = ?,
                 openai_endpoint = ?, openai_extra_params_enabled = ?, openai_extra_params_json = ?,
                 custom_headers_enabled = ?, custom_headers_json = ?,
@@ -136,6 +151,7 @@ impl Store {
         .bind(input.sort_order)
         .bind(&input.display_name)
         .bind(&input.group_name)
+        .bind(&input.provider_id)
         .bind(input.model_type.as_str())
         .bind(&input.base_url)
         .bind(input.use_full_url)
@@ -253,13 +269,13 @@ async fn insert_model_with_conflict(
 ) -> Result<bool> {
     let mut statement = String::from(
         r#"INSERT INTO model_configs(
-            model_hash, sort_order, display_name, group_name, model_type, base_url, use_full_url, api_key, tooltip_data,
+            model_hash, sort_order, display_name, group_name, provider_id, model_type, base_url, use_full_url, api_key, tooltip_data,
             model_id, reasoning_effort, openai_endpoint, openai_extra_params_enabled,
             openai_extra_params_json, custom_headers_enabled, custom_headers_json,
             anthropic_extra_params_enabled, anthropic_extra_params_json, context_window_tokens,
             max_completion_tokens, anthropic_max_tokens, anthropic_thinking_effort,
             thinking_budget_tokens, created_at_ms, updated_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
     );
     if ignore_existing {
         statement.push_str(" ON CONFLICT(model_hash) DO NOTHING");
@@ -269,6 +285,7 @@ async fn insert_model_with_conflict(
         .bind(input.sort_order)
         .bind(&input.display_name)
         .bind(&input.group_name)
+        .bind(&input.provider_id)
         .bind(input.model_type.as_str())
         .bind(&input.base_url)
         .bind(input.use_full_url)
@@ -301,6 +318,7 @@ fn model_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ModelConfig> {
         sort_order: row.try_get("sort_order")?,
         display_name: row.try_get("display_name")?,
         group_name: row.try_get("group_name")?,
+        provider_id: row.try_get("provider_id")?,
         model_type: ModelType::from_str(row.try_get("model_type")?)?,
         base_url: row.try_get("base_url")?,
         use_full_url: row.try_get("use_full_url")?,
@@ -354,6 +372,7 @@ mod tests {
             sort_order: 0,
             display_name: "Test Model".into(),
             group_name: group_name.map(String::from),
+            provider_id: None,
             model_type: ModelType::OpenAi,
             base_url: "https://example.com/v1/chat/completions".into(),
             use_full_url: true,

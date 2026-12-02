@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import type { ModelInput, ModelType } from "../../shared/api";
+import type { ModelInput, ModelType, ProviderConnection } from "../../shared/api";
 import { defaultCustomHeadersText } from "../../shared/utils/modelDefaults";
 import { modelPresets, presetEndpoint, trimTrailingSlash, type ModelPreset } from "../../shared/utils/modelPresets";
 import { Button } from "../../shared/ui/Button";
@@ -26,6 +26,7 @@ export const emptyCursorModelDraft = (): CursorModelDraft => ({
     sort_order: 0,
     display_name: "",
     group_name: null,
+    provider_id: null,
     type: "openai",
     base_url: "",
     use_full_url: false,
@@ -51,15 +52,39 @@ export const emptyCursorModelDraft = (): CursorModelDraft => ({
   anthropicExtraParamsText: "{}",
 });
 
-export function CursorModelEditor({ draft, modelOptions, discovering, onChange, onDiscover }: {
+export function CursorModelEditor({ draft, modelOptions, discovering, providers, onChange, onDiscover }: {
   draft: CursorModelDraft;
   modelOptions: string[];
+  providers: ProviderConnection[];
   discovering: boolean;
   onChange: (draft: CursorModelDraft) => void;
   onDiscover: () => Promise<boolean>;
 }) {
   const modelCombobox = useRef<ComboboxHandle>(null);
   const setModel = (patch: Partial<ModelInput>) => onChange({ ...draft, model: { ...draft.model, ...patch } });
+  const applyProvider = (providerId: string) => {
+    const provider = providers.find((item) => item.provider_id === providerId);
+    if (!provider) {
+      setModel({ provider_id: null });
+      return;
+    }
+    onChange({
+      ...draft,
+      providerId: `builtin/${provider.type}`,
+      model: {
+        ...draft.model,
+        provider_id: provider.provider_id,
+        type: provider.type,
+        base_url: provider.base_url,
+        use_full_url: provider.use_full_url,
+        api_key: provider.api_key,
+        custom_headers_enabled: provider.custom_headers_enabled,
+        custom_headers: provider.custom_headers,
+        openai_endpoint: provider.type === "openai" ? draft.model.openai_endpoint || "/v1/responses" : "",
+      },
+      customHeadersText: JSON.stringify(provider.custom_headers, null, 2),
+    });
+  };
   const setType = (type: ModelType) => {
     // 切换协议类型时，若当前地址命中某预设的另一协议端点，自动换到该预设对应协议的端点，
     // 避免出现「类型是 Anthropic、URL 却是 OpenAI chat/completions」的错配
@@ -72,6 +97,7 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
       model: {
         ...draft.model,
         type,
+        provider_id: null,
         ...(endpoint ? {
           base_url: endpoint.baseUrl,
           use_full_url: endpoint.useFullUrl,
@@ -141,9 +167,14 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
     if (providerId === "builtin/anthropic") setType("anthropic");
   };
 
+  const connectionOptions = providers
+    .filter((provider) => provider.type === draft.model.type)
+    .map((provider) => ({ value: provider.provider_id, label: `${provider.name} (${provider.model_count})` }));
+
   return <div className={styles.editor}>
     <CursorPresetChips type={draft.model.type} baseUrl={draft.model.base_url} onPick={applyPreset} />
     <div className={styles.grid}>
+      <FormField label={t("供应商连接")} hint={t("选择已有连接后，新模型会复用地址、密钥和 Headers。")}><Select ariaLabel={t("供应商连接")} value={draft.model.provider_id ?? ""} options={[{ value: "", label: t("直接配置") }, ...connectionOptions]} onChange={applyProvider} /></FormField>
       <FormField label={t("模型类型")}><Select ariaLabel={t("模型类型")} value={draft.providerId} options={providerOptions} onChange={setProvider} /></FormField>
       {draft.model.type === "openai" && <FormField label={t("请求协议")} hint={draft.model.use_full_url ? t("切换协议会改变请求与响应格式，完整请求 URL 保持不变。") : t("切换协议会改变请求与响应格式，并切换服务器地址下的请求端点。")}> <Select ariaLabel={t("请求协议")} value={draft.model.openai_endpoint} options={[
         { value: "/v1/responses", label: "Responses API" },

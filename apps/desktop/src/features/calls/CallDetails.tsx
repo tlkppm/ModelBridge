@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from "react";
 import type { CallDetail } from "../../shared/api";
 import { JsonEditor } from "../../shared/ui/JsonEditor";
 import { Tabs, type TabItem } from "../../shared/ui/Tabs";
@@ -49,19 +50,22 @@ export function CallDetails({ detail }: { detail: CallDetail }) {
 
   const tabs: TabItem[] = [
     { value: "call", label: t("调用信息"), content: <section>
-      <dl className={styles.details}>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}</dl>
+      <CollapsibleSection title={t("调用摘要")} defaultOpen><dl className={styles.details}>{fields.slice(0, 17).map(([label, value]) => <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}</dl></CollapsibleSection>
+      <CollapsibleSection title={t("时间线与延迟")}><dl className={styles.details}>{fields.slice(17, 24).map(([label, value]) => <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}</dl></CollapsibleSection>
+      <CollapsibleSection title={t("Token 与统计")}><dl className={styles.details}>{fields.slice(24, 34).map(([label, value]) => <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}</dl></CollapsibleSection>
+      <CollapsibleSection title={t("错误信息")}><dl className={styles.details}>{fields.slice(34).map(([label, value]) => <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}</dl></CollapsibleSection>
     </section> },
     { value: "request", label: t("请求"), content: <section>
       {request ? <>
         <div className={styles.meta}>{t("字节数")}：{request.byte_count}</div>
-        <h4>{t("请求头")}</h4><JsonEditor ariaLabel={t("请求头")} value={JSON.stringify(request.headers)} readOnly />
-        <h4>{t("请求体")}</h4><JsonEditor ariaLabel={t("请求体")} value={JSON.stringify(request.body)} readOnly detail />
+        <CollapsibleSection title={t("请求头")} defaultOpen><JsonEditor ariaLabel={t("请求头")} value={JSON.stringify(request.headers)} readOnly /></CollapsibleSection>
+        <CollapsibleSection title={t("请求体")} defaultOpen><JsonEditor ariaLabel={t("请求体")} value={JSON.stringify(request.body)} readOnly detail /></CollapsibleSection>
       </> : <div className={styles.empty}>{t("未记录请求内容，请开启详细记录后重试。")}</div>}
     </section> },
     { value: "response", label: t("响应流"), content: <section>
       {chunks.length > 0 ? <>
         <div className={styles.meta}>{t("分块数")}：{chunks.length} · {t("字节数")}：{responseBytes}</div>
-        <JsonEditor ariaLabel={t("响应流")} value={responseBody} readOnly detail />
+        <CollapsibleSection title={t("响应内容")} defaultOpen><JsonEditor ariaLabel={t("响应流")} value={responseBody} readOnly detail /></CollapsibleSection>
       </> : <div className={styles.empty}>{t("未记录响应内容，请开启详细记录后重试。")}</div>}
     </section> },
   ];
@@ -70,13 +74,24 @@ export function CallDetails({ detail }: { detail: CallDetail }) {
       <div className={styles.meta}>
         Request ID：{cursorTrace.trace.request_id} · {t("工件数")}：{cursorTrace.artifacts.length}
       </div>
-      <JsonEditor
+      <CollapsibleSection title={t("追踪内容")} defaultOpen><JsonEditor
         ariaLabel={t("Cursor 追踪")}
         value={JSON.stringify({ trace: cursorTrace.trace, artifacts: cursorTrace.artifacts })}
         readOnly
         detail
-      />
+      /></CollapsibleSection>
     </section> });
 
   return <div className={styles.root}><Tabs items={tabs} /></div>;
+}
+
+function CollapsibleSection({ title, children, defaultOpen = false }: { title: string; children: ReactNode; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const panelId = `call-section-${title.replace(/[^a-zA-Z0-9]+/g, "-")}`;
+  return <section className={styles.section}>
+    <button type="button" className={styles.sectionHeader} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((value) => !value)}>
+      <span>{title}</span><span>{open ? t("收起") : t("展开")}</span>
+    </button>
+    {open && <div id={panelId} className={styles.sectionBody}>{children}</div>}
+  </section>;
 }

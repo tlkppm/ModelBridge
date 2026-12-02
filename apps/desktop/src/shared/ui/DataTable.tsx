@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ScrollableContent } from "../virtual/ScrollableContent";
 import { Pagination } from "./Pagination";
 import styles from "./DataTable.module.scss";
@@ -12,15 +12,32 @@ export type DataTableColumn<T> = {
   sticky?: "right";
 };
 
-export function DataTable<T>({ rows, columns, rowKey, minWidth, emptyText = t("暂无数据") }: {
+export function DataTable<T>({ rows, columns, rowKey, minWidth, emptyText = t("暂无数据"), renderExpanded, expandedKeys, onToggleExpanded }: {
   rows: T[];
   columns: DataTableColumn<T>[];
   rowKey: (row: T) => string | number;
   minWidth?: number | string;
   emptyText?: ReactNode;
+  renderExpanded?: (row: T) => ReactNode;
+  expandedKeys?: Set<string | number>;
+  onToggleExpanded?: (key: string | number) => void;
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [internalExpanded, setInternalExpanded] = useState<Set<string | number>>(() => new Set());
+  const expanded = expandedKeys ?? internalExpanded;
+  const toggleExpanded = (key: string | number) => {
+    if (onToggleExpanded) {
+      onToggleExpanded(key);
+      return;
+    }
+    setInternalExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
   const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
   useEffect(() => { if (page > pageCount) setPage(pageCount); }, [page, pageCount]);
   const pageRows = useMemo(() => rows.slice((page - 1) * pageSize, page * pageSize), [page, pageSize, rows]);
@@ -28,8 +45,18 @@ export function DataTable<T>({ rows, columns, rowKey, minWidth, emptyText = t("�
     <div className={styles.tableRegion}>
       <ScrollableContent horizontal className={[styles.viewport, rows.length === 0 ? styles.emptyViewport : ""].filter(Boolean).join(" ")} viewportClassName={styles.tableViewport} contentClassName={styles.tableContent} scrollbarInsetTop="33px">
         <table className={styles.table} style={{ minWidth }}>
-        <thead><tr>{columns.map((column) => <th key={column.key} className={columnClass(column)}>{column.header}</th>)}</tr></thead>
-        <tbody>{pageRows.map((row) => <tr key={rowKey(row)}>{columns.map((column) => <td key={column.key} className={columnClass(column)} title={column.title?.(row)}>{column.render(row)}</td>)}</tr>)}</tbody>
+        <thead><tr>{renderExpanded && <th className={styles.expandColumn}>{t("展开")}</th>}{columns.map((column) => <th key={column.key} className={columnClass(column)}>{column.header}</th>)}</tr></thead>
+        <tbody>{pageRows.map((row) => {
+          const key = rowKey(row);
+          const isExpanded = expanded.has(key);
+          return <Fragment key={key}>
+            <tr>
+              {renderExpanded && <td className={styles.expandColumn}><button type="button" className={styles.expandButton} aria-expanded={isExpanded} onClick={() => toggleExpanded(key)}>{isExpanded ? t("收起") : t("展开")}</button></td>}
+              {columns.map((column) => <td key={column.key} className={columnClass(column)} title={column.title?.(row)}>{column.render(row)}</td>)}
+            </tr>
+            {renderExpanded && isExpanded && <tr key={`${String(key)}-expanded`} className={styles.expandedRow}><td colSpan={columns.length + 1}>{renderExpanded(row)}</td></tr>}
+          </Fragment>;
+        })}</tbody>
         </table>
       </ScrollableContent>
       {rows.length === 0 && <div className={styles.emptyState}>{emptyText}</div>}

@@ -5,6 +5,7 @@ mod harness;
 mod models;
 mod overview;
 mod plugins;
+mod providers;
 mod service;
 mod settings;
 
@@ -123,6 +124,14 @@ pub fn api_router(service: ControlService) -> Router {
         .route(
             "/__byok-api__/api/models",
             get(models::list).post(models::create),
+        )
+        .route(
+            "/__byok-api__/api/providers",
+            get(providers::list).post(providers::create),
+        )
+        .route(
+            "/__byok-api__/api/providers/{provider_id}",
+            put(providers::update).delete(providers::remove),
         )
         .route("/__byok-api__/api/models/discover", post(models::discover))
         .route(

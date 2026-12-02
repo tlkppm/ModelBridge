@@ -21,8 +21,6 @@ const CURSOR_TTS_SETTINGS_KEY: &str = "cursor_tts";
 pub const DEFAULT_COMMIT_PROMPT_ZH_CN: &str = include_str!("../../prompt/cursor/commit/zh-CN.md");
 pub const DEFAULT_COMMIT_PROMPT_EN_US: &str = include_str!("../../prompt/cursor/commit/en-US.md");
 
-pub const PUBLIC_TAB_SERVICE_URL: &str = "https://tab.leokun.cn";
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct PortSettings {
     pub proxy_port: u16,
@@ -157,8 +155,8 @@ impl ProxyMode {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabMode {
-    #[default]
     Public,
+    #[default]
     Direct,
     Custom,
 }
@@ -193,8 +191,7 @@ fn default_true() -> bool {
 impl TabSettings {
     pub fn service_url(&self) -> Option<&str> {
         match self.mode {
-            TabMode::Public => Some(PUBLIC_TAB_SERVICE_URL),
-            TabMode::Direct => None,
+            TabMode::Public | TabMode::Direct => None,
             TabMode::Custom => Some(&self.address),
         }
     }
@@ -542,12 +539,24 @@ impl Store {
         .bind(TAB_SETTINGS_KEY)
         .fetch_optional(&self.pool)
         .await?;
-        value
-            .map(|value| serde_json::from_str(&value).map_err(Into::into))
-            .unwrap_or_else(|| Ok(TabSettings::default()))
+        let mut settings = value
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?
+            .unwrap_or_default();
+        if settings.mode == TabMode::Public {
+            settings.mode = TabMode::Direct;
+            settings.address.clear();
+            self.set_tab_settings(settings.clone()).await?;
+        }
+        Ok(settings)
     }
 
     pub async fn set_tab_settings(&self, mut settings: TabSettings) -> Result<TabSettings> {
+        if settings.mode == TabMode::Public {
+            return Err(crate::Error::Config(
+                "TAB 公益服务已移除，请选择直连或自定义服务".into(),
+            ));
+        }
         settings.address = settings.address.trim().trim_end_matches('/').to_owned();
         if settings.mode == TabMode::Custom {
             let parsed = url::Url::parse(&settings.address).map_err(|error| {

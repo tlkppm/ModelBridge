@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { LlmCall } from "../../shared/api";
 import controls from "../../shared/ui/Controls.module.scss";
 import { DataTable, type DataTableColumn } from "../../shared/ui/DataTable";
@@ -10,6 +11,13 @@ const value = (input: string | number | null) => input ?? "-";
 const milliseconds = (input: number | null) => input == null ? "-" : `${input} ms`;
 
 export function CallTable({ calls, onDetails }: { calls: LlmCall[]; onDetails: (call: LlmCall) => void }) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const toggleExpanded = (callId: string) => setExpanded((current) => {
+    const next = new Set(current);
+    if (next.has(callId)) next.delete(callId);
+    else next.add(callId);
+    return next;
+  });
   const columns: DataTableColumn<LlmCall>[] = [
     {
       key: "status",
@@ -195,5 +203,34 @@ export function CallTable({ calls, onDetails }: { calls: LlmCall[]; onDetails: (
       ),
     },
   ];
-  return <DataTable rows={calls} columns={columns} rowKey={(call) => call.call_id} minWidth={4180} />;
+  return <DataTable
+    rows={calls}
+    columns={columns}
+    rowKey={(call) => call.call_id}
+    minWidth={4180}
+    expandedKeys={expanded}
+    onToggleExpanded={(key) => toggleExpanded(String(key))}
+    renderExpanded={(call) => <CallRowDetails call={call} onDetails={onDetails} />}
+  />;
+}
+
+function CallRowDetails({ call, onDetails }: { call: LlmCall; onDetails: (call: LlmCall) => void }) {
+  const values = [
+    [t("供应商"), call.provider_url],
+    [t("请求类型"), call.request_type],
+    [t("请求地址"), call.request_url],
+    [t("排队耗时"), milliseconds(call.queue_ms)],
+    [t("首字节"), milliseconds(call.ttfb_ms)],
+    [t("首个有效响应"), milliseconds(call.ttfr_ms)],
+    [t("首个文本"), milliseconds(call.ttft_ms)],
+    [t("请求字节"), value(call.request_bytes)],
+    [t("响应字节"), value(call.response_bytes)],
+    [t("流事件"), value(call.stream_event_count)],
+    [t("会话"), call.conversation_id],
+    [t("调用 ID"), call.call_id],
+  ];
+  return <div className={styles.expandedDetails}>
+    <div className={styles.expandedGrid}>{values.map(([label, content]) => <div key={label}><span>{label}</span><code>{content}</code></div>)}</div>
+    <button type="button" className={styles.detailsButton} onClick={() => onDetails(call)}>{t("打开完整详情")}</button>
+  </div>;
 }

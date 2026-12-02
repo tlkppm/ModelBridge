@@ -90,6 +90,8 @@ pub struct ModelConfigInput {
     /// 供应商分组的自定义显示名;同一 base_url 主机下的模型共享。
     #[serde(default)]
     pub group_name: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<String>,
     #[serde(rename = "type")]
     pub model_type: ModelType,
     pub base_url: String,
@@ -128,6 +130,7 @@ pub struct ModelConfig {
     pub sort_order: i64,
     pub display_name: String,
     pub group_name: Option<String>,
+    pub provider_id: Option<String>,
     #[serde(rename = "type")]
     pub model_type: ModelType,
     pub base_url: String,
@@ -214,6 +217,12 @@ pub fn normalize_model_input(input: &ModelConfigInput) -> Result<ModelConfigInpu
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(String::from);
+    let provider_id = input
+        .provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(String::from);
     let base_url = normalize_request_url(&input.base_url)?;
     let api_key = required(&input.api_key, "model API key")?;
     let tooltip_data = required(&input.tooltip_data, "model tooltip")?;
@@ -241,6 +250,7 @@ pub fn normalize_model_input(input: &ModelConfigInput) -> Result<ModelConfigInpu
         sort_order: input.sort_order.max(0),
         display_name,
         group_name,
+        provider_id,
         model_type: input.model_type,
         base_url,
         use_full_url: input.use_full_url,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, pluginText, type Overview } from "../../shared/api";
 import { ContributionCalendarChart } from "./charts/ContributionCalendarChart";
+import { OverviewBreakdown } from "./OverviewBreakdown";
 import { DailyTokenUsageChart } from "./charts/DailyTokenUsageChart";
 import { HomeMetrics } from "./metrics/HomeMetrics";
 import { PageContent } from "../../shell/layout/PageContent";
@@ -53,7 +54,7 @@ function presetRange(preset: Exclude<OverviewRangePreset, "custom">, now = new D
 }
 
 export function HomePage() {
-  const { overview, busy, models, plugins } = useAppStore();
+  const { overview, busy, models, plugins, calls } = useAppStore();
   const { locale } = useI18n();
   const [preset, setPreset] = useState<OverviewRangePreset>("month");
   const [quick, setQuick] = useState<QuickPreset | null>(null);
@@ -84,6 +85,10 @@ export function HomePage() {
   }, [preset, customRange, overview, refreshVersion, appliedModels]);
 
   const filteredOverview = rangeOverview ?? overview;
+  const filteredCalls = calls.filter((call) => {
+    if (selectedRange && (call.created_at_ms < selectedRange.startMs || call.created_at_ms >= selectedRange.endMs)) return false;
+    return appliedModels.length === 0 || (call.model_hash !== null && appliedModels.includes(call.model_hash));
+  });
   const dailyTokenUsage = filteredOverview.token_usage_series.map((bucket) => ({
     bucketStartMs: bucket.bucket_start_ms,
     inputTokens: bucket.input_tokens,
@@ -172,6 +177,11 @@ export function HomePage() {
       content: <HomeMetrics data={metrics} refreshVersion={refreshVersion} />,
     },
 
+    {
+      key: "breakdown",
+      estimatedHeight: 250,
+      content: <OverviewBreakdown calls={filteredCalls} />,
+    },
     {
       key: "activity",
       estimatedHeight: 106,

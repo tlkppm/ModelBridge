@@ -29,8 +29,8 @@ use crate::{
     provider::{is_valid_response_event, ModelEvent, Provider},
     store::{
         CommitSettings, CursorTtsSettings, DesktopSettings, ExternalApiSettings, PortSettings,
-        ProxySettings, ProxySettingsInput, StatisticsStorage, Store, TabSettings,
-        TokenPricingSettings,
+        ProviderConnection, ProviderConnectionInput, ProxySettings, ProxySettingsInput,
+        StatisticsStorage, Store, TabSettings, TokenPricingSettings,
     },
     Error, Result,
 };
@@ -348,6 +348,31 @@ impl ControlService {
 
     pub async fn models(&self) -> Result<Vec<ModelConfig>> {
         self.store.models().await
+    }
+
+    pub async fn provider_connections(&self) -> Result<Vec<ProviderConnection>> {
+        self.store.provider_connections().await
+    }
+
+    pub async fn create_provider_connection(
+        &self,
+        input: ProviderConnectionInput,
+    ) -> Result<ProviderConnection> {
+        self.store.create_provider_connection(&input).await
+    }
+
+    pub async fn update_provider_connection(
+        &self,
+        provider_id: &str,
+        input: ProviderConnectionInput,
+    ) -> Result<ProviderConnection> {
+        self.store
+            .update_provider_connection(provider_id, &input)
+            .await
+    }
+
+    pub async fn delete_provider_connection(&self, provider_id: &str) -> Result<()> {
+        self.store.delete_provider_connection(provider_id).await
     }
 
     pub async fn overview(

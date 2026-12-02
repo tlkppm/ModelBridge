@@ -1,6 +1,7 @@
 //! Exposes the local persistence interface.
 mod cas;
 mod checkpoints;
+mod compression;
 mod conversations;
 mod cursor_traces;
 mod input_anchors;
@@ -10,6 +11,7 @@ mod messages;
 mod migrations;
 mod models;
 mod overview;
+mod providers;
 mod runs;
 mod settings;
 mod sqlite;
@@ -20,6 +22,7 @@ mod writer;
 pub use cas::*;
 pub(crate) use cursor_traces::BufferedCursorTraceChunk;
 pub(crate) use llm_calls::{BufferedLlmChunk, ContextUsageAnchor};
+pub use providers::*;
 pub use runs::*;
 pub use settings::*;
 pub(crate) use sqlite::now_ms;
