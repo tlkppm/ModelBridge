@@ -1,6 +1,13 @@
-use axum::{extract::{Path, State}, http::StatusCode, Json};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
 
-use crate::{store::{ProviderConnection, ProviderConnectionInput}, Result};
+use crate::{
+    store::{ProviderConnection, ProviderConnectionInput},
+    Result,
+};
 
 use super::ControlService;
 

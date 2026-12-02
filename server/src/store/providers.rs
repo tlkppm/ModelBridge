@@ -55,7 +55,10 @@ impl Store {
         .collect()
     }
 
-    pub async fn provider_connection(&self, provider_id: &str) -> Result<Option<ProviderConnection>> {
+    pub async fn provider_connection(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<ProviderConnection>> {
         sqlx::query(
             "SELECT p.provider_id, p.name, p.model_type, p.base_url, p.use_full_url,
                     p.api_key, p.custom_headers_enabled, p.custom_headers_json,
