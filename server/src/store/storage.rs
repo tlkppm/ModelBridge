@@ -175,7 +175,7 @@ impl Store {
              VALUES ('observability_compression_v1', 'true', ?)
              ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
         )
-        .bind(super::now_ms())
+        .bind(now_ms())
         .execute(&self.pool)
         .await?;
         Ok(())
