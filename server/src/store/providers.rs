@@ -166,12 +166,11 @@ impl Store {
 
     pub async fn delete_provider_connection(&self, provider_id: &str) -> Result<()> {
         let _write = self.writes.lock().await;
-        let model_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM model_configs WHERE provider_id = ?",
-        )
-        .bind(provider_id)
-        .fetch_one(&self.pool)
-        .await?;
+        let model_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM model_configs WHERE provider_id = ?")
+                .bind(provider_id)
+                .fetch_one(&self.pool)
+                .await?;
         if model_count > 0 {
             return Err(Error::Config(format!(
                 "provider connection is used by {model_count} models"
@@ -199,12 +198,16 @@ fn normalize_provider_input(input: &ProviderConnectionInput) -> Result<ProviderC
         return Err(Error::Config("provider API key cannot be empty".into()));
     }
     if !input.custom_headers.is_object() {
-        return Err(Error::Config("provider custom headers must be an object".into()));
+        return Err(Error::Config(
+            "provider custom headers must be an object".into(),
+        ));
     }
     if let Some(headers) = input.custom_headers.as_object() {
         for value in headers.values() {
             if !value.is_string() {
-                return Err(Error::Config("provider custom header values must be strings".into()));
+                return Err(Error::Config(
+                    "provider custom header values must be strings".into(),
+                ));
             }
         }
     }
@@ -223,9 +226,7 @@ fn provider_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ProviderConnection>
     Ok(ProviderConnection {
         provider_id: row.try_get("provider_id")?,
         name: row.try_get("name")?,
-        model_type: row
-            .try_get::<String, _>("model_type")?
-            .parse()?,
+        model_type: row.try_get::<String, _>("model_type")?.parse()?,
         base_url: row.try_get("base_url")?,
         use_full_url: row.try_get("use_full_url")?,
         api_key: row.try_get("api_key")?,

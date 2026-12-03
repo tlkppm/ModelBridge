@@ -89,10 +89,7 @@ async fn background_subagent_completion_starts_a_simulated_parent_turn() {
         .subagent_runs_by_parent_tool_call_id
         .get("task-call")
         .expect("completed subagent state");
-    assert_eq!(
-        subagent.status,
-        pb::SubagentRunStatus::Success as i32
-    );
+    assert_eq!(subagent.status, pb::SubagentRunStatus::Success as i32);
     assert!(subagent.completed_timestamp_ms.is_some());
     assert_eq!(
         subagent.completion_reason,

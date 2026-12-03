@@ -484,6 +484,7 @@ fn windowed_model(model_id: &str, context_window_tokens: Option<u64>) -> ModelCo
         sort_order: 0,
         display_name: model_id.into(),
         group_name: None,
+        provider_id: None,
         model_type: ModelType::OpenAi,
         base_url: "https://example.com/v1/chat/completions".into(),
         use_full_url: true,

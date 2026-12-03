@@ -43,7 +43,9 @@ pub(crate) fn decode(data: &[u8], encoding: &str) -> Result<Vec<u8>> {
             decoder.read_to_end(&mut decoded)?;
             Ok(decoded)
         }
-        other => Err(Error::Store(format!("unsupported storage encoding: {other}"))),
+        other => Err(Error::Store(format!(
+            "unsupported storage encoding: {other}"
+        ))),
     }
 }
 

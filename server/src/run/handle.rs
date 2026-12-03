@@ -100,7 +100,9 @@ impl RunHandle {
         &self,
         event_id: String,
         messages: Vec<CanonicalMessage>,
-        background_completions: Vec<crate::cursor::protocol::proto::agent::v1::BackgroundTaskCompletion>,
+        background_completions: Vec<
+            crate::cursor::protocol::proto::agent::v1::BackgroundTaskCompletion,
+        >,
     ) -> CommandResult {
         self.submit_messages(event_id, messages, background_completions, false)
             .await
@@ -119,7 +121,9 @@ impl RunHandle {
         &self,
         event_id: String,
         messages: Vec<CanonicalMessage>,
-        background_completions: Vec<crate::cursor::protocol::proto::agent::v1::BackgroundTaskCompletion>,
+        background_completions: Vec<
+            crate::cursor::protocol::proto::agent::v1::BackgroundTaskCompletion,
+        >,
         should_break: bool,
     ) -> CommandResult {
         let (result, delivered) = oneshot::channel();

@@ -314,23 +314,21 @@ impl CheckpointBuilder {
             if terminal {
                 continue;
             }
-            self.base
-                .subagent_runs_by_parent_tool_call_id
-                .insert(
-                    tool_call_id.clone(),
-                    pb::SubagentRunState {
-                        parent_tool_call_id: tool_call_id.clone(),
-                        subagent_id: Some(agent_id.clone()),
-                        environment: args.environment,
-                        status: pb::SubagentRunStatus::Backgrounded as i32,
-                        title: Some(args.description.clone()),
-                        detail: success.result_suffix.clone(),
-                        transcript_path: success.transcript_path.clone(),
-                        output_path: None,
-                        completed_timestamp_ms: None,
-                        completion_reason: None,
-                    },
-                );
+            self.base.subagent_runs_by_parent_tool_call_id.insert(
+                tool_call_id.clone(),
+                pb::SubagentRunState {
+                    parent_tool_call_id: tool_call_id.clone(),
+                    subagent_id: Some(agent_id.clone()),
+                    environment: args.environment,
+                    status: pb::SubagentRunStatus::Backgrounded as i32,
+                    title: Some(args.description.clone()),
+                    detail: success.result_suffix.clone(),
+                    transcript_path: success.transcript_path.clone(),
+                    output_path: None,
+                    completed_timestamp_ms: None,
+                    completion_reason: None,
+                },
+            );
         }
     }
 

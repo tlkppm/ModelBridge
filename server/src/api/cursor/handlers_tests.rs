@@ -620,9 +620,13 @@ async fn run_sse_registers_complete_parent_headers_on_local_transport() {
         "x-parent-agent-tool-call-id",
         HeaderValue::from_static("parent-tool"),
     );
-    let response = run_sse_handler(State(registry.clone()), Extension(upstream.proxy), request)
-        .await
-        .unwrap();
+    let response = run_sse_handler(
+        State(registry.clone()),
+        Extension(upstream.proxy.clone()),
+        request,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         handle.parent(),
         Some(&TransportParent {

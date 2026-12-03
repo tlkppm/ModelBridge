@@ -744,9 +744,7 @@ fn spawn_run_request(
         }
         let pending = registry.take_pending(&prepared.conversation_id).await;
         for pending_messages in &pending {
-            checkpoint.record_background_completions(
-                &pending_messages.background_completions,
-            );
+            checkpoint.record_background_completions(&pending_messages.background_completions);
         }
         if !pending.is_empty() {
             let mut messages = pending

@@ -91,13 +91,13 @@ impl Store {
                     } else {
                         (headers_data, compression::GZIP_ENCODING)
                     };
-                let (body_data, body_encoding) =
-                    if body_encoding == compression::IDENTITY_ENCODING {
-                        let encoded = compression::encode(&body_data)?;
-                        (encoded.data, encoded.encoding)
-                    } else {
-                        (body_data, compression::GZIP_ENCODING)
-                    };
+                let (body_data, body_encoding) = if body_encoding == compression::IDENTITY_ENCODING
+                {
+                    let encoded = compression::encode(&body_data)?;
+                    (encoded.data, encoded.encoding)
+                } else {
+                    (body_data, compression::GZIP_ENCODING)
+                };
                 sqlx::query(
                     "UPDATE llm_call_requests
                      SET headers_data = ?, body_data = ?, headers_encoding = ?, body_encoding = ?

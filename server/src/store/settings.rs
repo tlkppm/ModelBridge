@@ -353,11 +353,7 @@ impl Store {
         &self,
         mut settings: CursorTtsSettings,
     ) -> Result<CursorTtsSettings> {
-        settings.service_url = settings
-            .service_url
-            .trim()
-            .trim_end_matches('/')
-            .to_owned();
+        settings.service_url = settings.service_url.trim().trim_end_matches('/').to_owned();
         if !settings.service_url.is_empty() {
             let parsed = url::Url::parse(&settings.service_url).map_err(|error| {
                 crate::Error::Config(format!("invalid Cursor TTS service address: {error}"))
@@ -539,7 +535,7 @@ impl Store {
         .bind(TAB_SETTINGS_KEY)
         .fetch_optional(&self.pool)
         .await?;
-        let mut settings = value
+        let mut settings: TabSettings = value
             .map(|value| serde_json::from_str(&value))
             .transpose()?
             .unwrap_or_default();
@@ -717,8 +713,8 @@ mod tests {
     use super::{
         read_proxy_settings, CommitPromptLocale, CommitSettings, CursorTtsSettings,
         ExternalApiSettings, ProxyMode, ProxySettingsInput, ProxySettingsSecret, Store,
-        TokenPricingSettings,
-        DEFAULT_COMMIT_PROMPT_EN_US, DEFAULT_COMMIT_PROMPT_ZH_CN, PROXY_SETTINGS_KEY,
+        TokenPricingSettings, DEFAULT_COMMIT_PROMPT_EN_US, DEFAULT_COMMIT_PROMPT_ZH_CN,
+        PROXY_SETTINGS_KEY,
     };
 
     /// The `outbound_proxy` row exactly as builds before the `system` -> `default`
