@@ -46,7 +46,6 @@ pub(super) fn tool_completion(
         Tool::GetMcpToolsToolCall(tool) => gate_mcp_tools(tool),
         Tool::WebFetchToolCall(tool) => gate_web_fetch(tool),
         Tool::WebSearchToolCall(tool) => gate_web_search(tool),
-        Tool::GenerateImageToolCall(tool) => gate_generate_image(tool),
         _ => {}
     }
     *content = limit_tool_result_text(tool_name, content);
@@ -618,24 +617,6 @@ fn web_search_bytes(references: &[pb::WebSearchReference]) -> usize {
         .sum()
 }
 
-fn gate_generate_image(tool: &mut pb::GenerateImageToolCall) {
-    let Some(pb::generate_image_result::Result::Success(success)) = tool
-        .result
-        .as_mut()
-        .and_then(|result| result.result.as_mut())
-    else {
-        return;
-    };
-    if !success.image_data.trim().is_empty()
-        && !success
-            .image_data
-            .starts_with("[base64 image data omitted from replay; bytes=")
-    {
-        let original = success.image_data.trim().len();
-        success.image_data = format!("[base64 image data omitted from replay; bytes={original}]");
-    }
-}
-
 fn truncate_text(tool_name: &str, content: &str, limit: usize) -> String {
     if content.len() <= limit {
         return content.to_string();
@@ -892,6 +873,37 @@ mod tests {
                 "[truncated: ListMcpResources result exceeded 200 resources; \
                  showing 200 of 250 resources]"
             )
+        );
+    }
+
+    #[test]
+    fn generate_image_gate_preserves_display_image_data() {
+        let data_url = "data:image/png;base64,iVBORw0KGgo=";
+        let mut tool = pb::tool_call::Tool::GenerateImageToolCall(pb::GenerateImageToolCall {
+            args: None,
+            result: Some(pb::GenerateImageResult {
+                result: Some(pb::generate_image_result::Result::Success(
+                    pb::GenerateImageSuccess {
+                        file_path: "/tmp/assets/out.png".into(),
+                        image_data: data_url.into(),
+                    },
+                )),
+            }),
+        });
+        let mut content = "Successfully generated image at: /tmp/assets/out.png".to_owned();
+        tool_completion("GenerateImage", &mut tool, &mut content);
+        let pb::tool_call::Tool::GenerateImageToolCall(image) = tool else {
+            panic!("expected GenerateImageToolCall");
+        };
+        let pb::generate_image_result::Result::Success(success) =
+            image.result.unwrap().result.unwrap()
+        else {
+            panic!("expected GenerateImageSuccess");
+        };
+        assert_eq!(success.image_data, data_url);
+        assert_eq!(
+            content,
+            "Successfully generated image at: /tmp/assets/out.png"
         );
     }
 }

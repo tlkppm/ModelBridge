@@ -25,12 +25,13 @@ use crate::{
 
 use self::schedule::{DeferredEdit, EditSchedule};
 use self::tool_call_result::{ToolCompletion, ToolResultSender};
-use super::protocol::proto::agent::v1 as pb;
+use super::{protocol::proto::agent::v1 as pb, transport::TransportHandle};
 use runtime::{CursorToolRuntime, ExecContext};
 
 #[derive(Clone)]
 pub struct ToolDispatcher {
     runtime: CursorToolRuntime,
+    transport: Option<TransportHandle>,
     results: ToolResultSender,
     search: WebSearch,
     fetch: WebFetch,
@@ -60,6 +61,7 @@ impl ToolDispatcher {
         let (results, _) = tool_call_result::tool_result_channel();
         Self {
             runtime,
+            transport: None,
             results,
             search: WebSearch::built_in(),
             fetch: WebFetch::built_in(),
@@ -70,12 +72,14 @@ impl ToolDispatcher {
 
     pub fn with_results(
         runtime: CursorToolRuntime,
+        transport: Option<TransportHandle>,
         results: ToolResultSender,
         store: Store,
         web_cache: WebCache,
     ) -> Self {
         Self {
             runtime,
+            transport,
             results,
             search: WebSearch::managed(store.clone()),
             fetch: WebFetch::managed(store.clone(), web_cache),
@@ -252,6 +256,8 @@ impl ToolDispatcher {
         };
         let call = pending.call.clone();
         let continuation = match tool_call_dispatch::resume_interaction(
+            &self.runtime,
+            self.transport.clone(),
             &self.results,
             &self.search,
             &self.fetch,

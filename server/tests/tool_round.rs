@@ -50,6 +50,9 @@ fn exec_context() -> ExecContext {
         default_subagent_model: "model".into(),
         subagent_model: None,
         terminals_folder: "/tmp/terminals".into(),
+        project_folder: "/tmp/project".into(),
+        artifacts_folder: None,
+        workspace_paths: vec!["/tmp/workspace".into()],
         admin_command_denylist: Vec::new(),
         allow_subagents: true,
         subagents_disabled: false,
@@ -1441,4 +1444,590 @@ fn kv_ack(id: u32) -> pb::AgentClientMessage {
             },
         )),
     }
+}
+
+fn sample_test_png(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([r, g, b, 255]));
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+fn sample_test_jpeg(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(2, 2, image::Rgb([r, g, b]));
+    let mut out = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut out),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    out
+}
+
+fn client_run_with_env(
+    conversation_id: &str,
+    run_id: &str,
+    project_folder: &str,
+) -> pb::AgentClientMessage {
+    let user = pb::UserMessage {
+        text: "generate an image".into(),
+        message_id: "user-img".into(),
+        mode: pb::AgentMode::Agent as i32,
+        ..Default::default()
+    };
+    pb::AgentClientMessage {
+        message: Some(pb::agent_client_message::Message::RunRequest(
+            pb::AgentRunRequest {
+                action: Some(pb::ConversationAction {
+                    action: Some(pb::conversation_action::Action::UserMessageAction(
+                        pb::UserMessageAction {
+                            user_message: Some(user),
+                            request_context: Some(pb::RequestContext {
+                                env: Some(pb::RequestContextEnv {
+                                    project_folder: project_folder.into(),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                    ..Default::default()
+                }),
+                conversation_id: Some(conversation_id.into()),
+                run_id: Some(run_id.into()),
+                requested_model: Some(pb::RequestedModel {
+                    model_id: "test-model".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+    }
+}
+
+#[tokio::test]
+async fn generate_image_with_reference_images_reads_edits_writes_and_returns_saved_path() {
+    use axum::{body::Bytes, routing::post, Router};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use cursor_server::store::{ImageGenerationMode, ImageGenerationSettings};
+    use tokio::{net::TcpListener, sync::Mutex};
+
+    let (_directory, store) = fixtures::temp_store().await;
+    let ref1_bytes = sample_test_png(12, 34, 56);
+    let ref2_bytes = sample_test_jpeg(78, 90, 123);
+    let generated_png = sample_test_png(36, 70, 167);
+    let encoded_generated = STANDARD.encode(&generated_png);
+    let edit_bodies = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+
+    let app = Router::new().route(
+        "/v1/images/edits",
+        post({
+            let edit_bodies = edit_bodies.clone();
+            let encoded_generated = encoded_generated.clone();
+            move |body: Bytes| {
+                let edit_bodies = edit_bodies.clone();
+                let encoded_generated = encoded_generated.clone();
+                async move {
+                    edit_bodies.lock().await.push(body.to_vec());
+                    json!({"data": [{"b64_json": encoded_generated}]}).to_string()
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    store
+        .set_image_generation_settings(ImageGenerationSettings {
+            enabled: true,
+            mode: ImageGenerationMode::Independent,
+            connection_model_hash: String::new(),
+            base_url: format!("http://{addr}"),
+            use_full_url: false,
+            image_model: "gpt-image-edit-test".into(),
+            api_key: "sk-test-image".into(),
+        })
+        .await
+        .unwrap();
+
+    let project_folder = r"C:\Users\demo\.cursor\projects\app";
+    let expected_write_path = r"C:\Users\demo\.cursor\projects\app\assets\badge.png";
+    let reported_saved_path = r"C:\Users\demo\.cursor\projects\app\assets\badge-2.png";
+    let tool_args = json!({
+        "description": "combine both badges into a flat blue avatar",
+        "filename": "badge.png",
+        "reference_image_paths": ["ref1.png", r"C:\tmp\ref2.jpg"],
+        "aspect_ratio": "1:1"
+    })
+    .to_string();
+
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "img-model-1".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "img-call-1".into(),
+            name: "GenerateImage".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: tool_args,
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(FinishReason::ToolUse),
+    ]);
+    provider.push(text_events("all done"));
+
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry.get_or_create("generate-image-e2e").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(client_run_with_env(
+                "generate-image-conv",
+                "generate-image-e2e",
+                project_folder,
+            )),
+        })
+        .await
+        .unwrap();
+
+    let mut seqno = 1;
+    let mut read_paths = Vec::new();
+    let mut saw_write = false;
+    let mut completed_success: Option<pb::GenerateImageSuccess> = None;
+
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        if flags & connect::END_STREAM_FLAG != 0 {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&payload).unwrap(),
+                json!({})
+            );
+            break;
+        }
+        let server = pb::AgentServerMessage::decode(payload).unwrap();
+        match server.message {
+            Some(pb::agent_server_message::Message::KvServerMessage(kv)) => {
+                handle
+                    .command(TransportCommand::Append {
+                        seqno,
+                        message: Box::new(kv_ack(kv.id)),
+                    })
+                    .await
+                    .unwrap();
+                seqno += 1;
+            }
+            Some(pb::agent_server_message::Message::InteractionQuery(query)) => {
+                assert!(matches!(
+                    query.query,
+                    Some(pb::interaction_query::Query::GenerateImageRequestQuery(_))
+                ));
+                handle
+                    .command(TransportCommand::Append {
+                        seqno,
+                        message: Box::new(pb::AgentClientMessage {
+                            message: Some(
+                                pb::agent_client_message::Message::InteractionResponse(
+                                    pb::InteractionResponse {
+                                        id: query.id,
+                                        result: Some(
+                                            pb::interaction_response::Result::GenerateImageRequestResponse(
+                                                pb::GenerateImageRequestResponse {
+                                                    result: Some(
+                                                        pb::generate_image_request_response::Result::Approved(
+                                                            pb::generate_image_request_response::Approved {
+                                                                description: String::new(),
+                                                            },
+                                                        ),
+                                                    ),
+                                                },
+                                            ),
+                                        ),
+                                    },
+                                ),
+                            ),
+                        }),
+                    })
+                    .await
+                    .unwrap();
+                seqno += 1;
+            }
+            Some(pb::agent_server_message::Message::ExecServerMessage(exec)) => {
+                match exec.message {
+                    Some(pb::exec_server_message::Message::ReadArgs(read)) => {
+                        read_paths.push(read.path.clone());
+                        let bytes = if read.path == "ref1.png" {
+                            ref1_bytes.clone()
+                        } else {
+                            ref2_bytes.clone()
+                        };
+                        handle
+                            .command(TransportCommand::Append {
+                                seqno,
+                                message: Box::new(pb::AgentClientMessage {
+                                    message: Some(
+                                        pb::agent_client_message::Message::ExecClientMessage(
+                                            pb::ExecClientMessage {
+                                                id: exec.id,
+                                                exec_id: String::new(),
+                                                message: Some(
+                                                    pb::exec_client_message::Message::ReadResult(
+                                                        pb::ReadResult {
+                                                            result: Some(
+                                                                pb::read_result::Result::Success(
+                                                                    pb::ReadSuccess {
+                                                                        path: read.path,
+                                                                        file_size: bytes.len()
+                                                                            as i64,
+                                                                        output: Some(
+                                                                            pb::read_success::Output::Data(
+                                                                                bytes,
+                                                                            ),
+                                                                        ),
+                                                                        ..Default::default()
+                                                                    },
+                                                                ),
+                                                            ),
+                                                        },
+                                                    ),
+                                                ),
+                                                ..Default::default()
+                                            },
+                                        ),
+                                    ),
+                                }),
+                            })
+                            .await
+                            .unwrap();
+                        seqno += 1;
+                    }
+                    Some(pb::exec_server_message::Message::WriteArgs(write)) => {
+                        saw_write = true;
+                        assert_eq!(write.path, expected_write_path);
+                        assert_eq!(write.tool_call_id, "");
+                        assert_eq!(
+                            write.part_of_another_tool_call,
+                            pb::WriteStepOf::GenerateImage as i32
+                        );
+                        assert_eq!(write.file_bytes, generated_png);
+                        handle
+                            .command(TransportCommand::Append {
+                                seqno,
+                                message: Box::new(pb::AgentClientMessage {
+                                    message: Some(
+                                        pb::agent_client_message::Message::ExecClientMessage(
+                                            pb::ExecClientMessage {
+                                                id: exec.id,
+                                                exec_id: String::new(),
+                                                message: Some(
+                                                    pb::exec_client_message::Message::WriteResult(
+                                                        pb::WriteResult {
+                                                            result: Some(
+                                                                pb::write_result::Result::Success(
+                                                                    pb::WriteSuccess {
+                                                                        path: reported_saved_path
+                                                                            .into(),
+                                                                        file_size: generated_png
+                                                                            .len()
+                                                                            as i32,
+                                                                        ..Default::default()
+                                                                    },
+                                                                ),
+                                                            ),
+                                                        },
+                                                    ),
+                                                ),
+                                                ..Default::default()
+                                            },
+                                        ),
+                                    ),
+                                }),
+                            })
+                            .await
+                            .unwrap();
+                        seqno += 1;
+                    }
+                    other => panic!("unexpected ExecServerMessage: {other:?}"),
+                }
+            }
+            Some(pb::agent_server_message::Message::InteractionUpdate(update)) => {
+                if let Some(pb::interaction_update::Message::ToolCallCompleted(completed)) =
+                    update.message
+                {
+                    let Some(pb::tool_call::Tool::GenerateImageToolCall(tool)) =
+                        completed.tool_call.and_then(|call| call.tool)
+                    else {
+                        panic!("expected GenerateImageToolCall")
+                    };
+                    let Some(pb::generate_image_result::Result::Success(success)) =
+                        tool.result.and_then(|result| result.result)
+                    else {
+                        panic!("expected GenerateImageSuccess")
+                    };
+                    completed_success = Some(success);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(read_paths, vec!["ref1.png", r"C:\tmp\ref2.jpg"]);
+    assert!(saw_write);
+    let success = completed_success.expect("expected GenerateImageSuccess completion");
+    assert_eq!(success.file_path, reported_saved_path);
+    assert_eq!(
+        success.image_data,
+        format!("data:image/png;base64,{encoded_generated}")
+    );
+
+    let bodies = edit_bodies.lock().await;
+    assert_eq!(bodies.len(), 1);
+    let body_text = String::from_utf8_lossy(&bodies[0]);
+    assert!(body_text.contains("name=\"image[]\"; filename=\"ref1.png\""));
+    assert!(body_text.contains("name=\"image[]\"; filename=\"ref2.jpg\""));
+    assert!(bodies[0]
+        .windows(ref1_bytes.len())
+        .any(|window| window == ref1_bytes));
+    assert!(bodies[0]
+        .windows(ref2_bytes.len())
+        .any(|window| window == ref2_bytes));
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let tool_result = requests[1]
+        .history
+        .iter()
+        .find_map(|message| match &message.content {
+            ProjectedContent::ToolResult(result) => Some(result),
+            _ => None,
+        })
+        .expect("expected GenerateImage tool result in second provider request");
+    assert!(!tool_result.is_error);
+    assert!(tool_result.content.contains(&format!(
+        "Successfully generated image at: {reported_saved_path}"
+    )));
+    assert_eq!(
+        tool_result.image.as_ref().map(|item| item.path.as_str()),
+        Some(reported_saved_path)
+    );
+
+    registry.shutdown().await;
+    mock_server.abort();
+}
+
+#[tokio::test]
+async fn generate_image_reference_read_failure_returns_native_generate_image_error() {
+    use cursor_server::store::{ImageGenerationMode, ImageGenerationSettings};
+
+    let (_directory, store) = fixtures::temp_store().await;
+    store
+        .set_image_generation_settings(ImageGenerationSettings {
+            enabled: true,
+            mode: ImageGenerationMode::Independent,
+            connection_model_hash: String::new(),
+            base_url: "http://127.0.0.1:9".into(),
+            use_full_url: false,
+            image_model: "gpt-image-edit-test".into(),
+            api_key: "sk-test".into(),
+        })
+        .await
+        .unwrap();
+
+    let tool_args = json!({
+        "description": "edit missing image",
+        "reference_image_paths": ["missing.png"]
+    })
+    .to_string();
+
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "img-err-1".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "img-err-call".into(),
+            name: "GenerateImage".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: tool_args,
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(FinishReason::ToolUse),
+    ]);
+    provider.push(text_events("handled error"));
+
+    let assets = PromptAssets::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("prompt/cursor")
+            .as_path(),
+    )
+    .unwrap();
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let handle = registry.get_or_create("generate-image-err").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(client_run_with_env(
+                "generate-image-err-conv",
+                "generate-image-err",
+                "/tmp/project",
+            )),
+        })
+        .await
+        .unwrap();
+
+    let mut seqno = 1;
+    let mut saw_write = false;
+    let mut completed_error: Option<String> = None;
+
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        if flags & connect::END_STREAM_FLAG != 0 {
+            break;
+        }
+        let server = pb::AgentServerMessage::decode(payload).unwrap();
+        match server.message {
+            Some(pb::agent_server_message::Message::KvServerMessage(kv)) => {
+                handle
+                    .command(TransportCommand::Append {
+                        seqno,
+                        message: Box::new(kv_ack(kv.id)),
+                    })
+                    .await
+                    .unwrap();
+                seqno += 1;
+            }
+            Some(pb::agent_server_message::Message::InteractionQuery(query)) => {
+                handle
+                    .command(TransportCommand::Append {
+                        seqno,
+                        message: Box::new(pb::AgentClientMessage {
+                            message: Some(
+                                pb::agent_client_message::Message::InteractionResponse(
+                                    pb::InteractionResponse {
+                                        id: query.id,
+                                        result: Some(
+                                            pb::interaction_response::Result::GenerateImageRequestResponse(
+                                                pb::GenerateImageRequestResponse {
+                                                    result: Some(
+                                                        pb::generate_image_request_response::Result::Approved(
+                                                            pb::generate_image_request_response::Approved {
+                                                                description: String::new(),
+                                                            },
+                                                        ),
+                                                    ),
+                                                },
+                                            ),
+                                        ),
+                                    },
+                                ),
+                            ),
+                        }),
+                    })
+                    .await
+                    .unwrap();
+                seqno += 1;
+            }
+            Some(pb::agent_server_message::Message::ExecServerMessage(exec)) => {
+                match exec.message {
+                    Some(pb::exec_server_message::Message::ReadArgs(read)) => {
+                        handle
+                            .command(TransportCommand::Append {
+                                seqno,
+                                message: Box::new(pb::AgentClientMessage {
+                                    message: Some(
+                                        pb::agent_client_message::Message::ExecClientMessage(
+                                            pb::ExecClientMessage {
+                                                id: exec.id,
+                                                exec_id: String::new(),
+                                                message: Some(
+                                                    pb::exec_client_message::Message::ReadResult(
+                                                        pb::ReadResult {
+                                                            result: Some(
+                                                                pb::read_result::Result::FileNotFound(
+                                                                    pb::ReadFileNotFound {
+                                                                        path: read.path,
+                                                                    },
+                                                                ),
+                                                            ),
+                                                        },
+                                                    ),
+                                                ),
+                                                ..Default::default()
+                                            },
+                                        ),
+                                    ),
+                                }),
+                            })
+                            .await
+                            .unwrap();
+                        seqno += 1;
+                    }
+                    Some(pb::exec_server_message::Message::WriteArgs(_)) => {
+                        saw_write = true;
+                    }
+                    other => panic!("unexpected ExecServerMessage: {other:?}"),
+                }
+            }
+            Some(pb::agent_server_message::Message::InteractionUpdate(update)) => {
+                if let Some(pb::interaction_update::Message::ToolCallCompleted(completed)) =
+                    update.message
+                {
+                    let Some(pb::tool_call::Tool::GenerateImageToolCall(tool)) =
+                        completed.tool_call.and_then(|call| call.tool)
+                    else {
+                        panic!("expected native GenerateImageToolCall error, not compat MCP error")
+                    };
+                    let Some(pb::generate_image_result::Result::Error(error)) =
+                        tool.result.and_then(|result| result.result)
+                    else {
+                        panic!("expected GenerateImageError")
+                    };
+                    completed_error = Some(error.error);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    assert!(!saw_write);
+    assert_eq!(
+        completed_error.as_deref(),
+        Some("Could not find missing.png. No image was generated.")
+    );
+    registry.shutdown().await;
 }

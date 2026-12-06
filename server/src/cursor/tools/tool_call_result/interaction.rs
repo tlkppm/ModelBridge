@@ -232,26 +232,36 @@ pub(crate) fn complete_generate_image(
         Ok(image) => {
             let bytes = image.bytes.clone();
             let mime_type = image.mime_type.clone();
+            let file_path = image.file_path.clone();
+            let output = if file_path.is_empty() {
+                "Generated image.".into()
+            } else {
+                format!(
+                    "Successfully generated image at: {file_path}\nAlways use this absolute path when referring to the image. Do not repeat this image as a Markdown reference; it is already displayed to the user."
+                )
+            };
             tool.result = Some(pb::GenerateImageResult {
                 result: Some(pb::generate_image_result::Result::Success(
                     pb::GenerateImageSuccess {
-                        file_path: String::new(),
+                        file_path: file_path.clone(),
                         image_data: String::new(),
                     },
                 )),
             });
-            Ok(ToolCompletion::from_rendered(
-                call,
-                pending.started_at_ms,
-                "Generated image.".into(),
-                false,
-                rendered,
-            )?
-            .with_generated_image(super::ReadImage {
-                data: bytes,
-                mime_type,
-                path: String::new(),
-            }))
+            Ok(
+                ToolCompletion::from_rendered(
+                    call,
+                    pending.started_at_ms,
+                    output,
+                    false,
+                    rendered,
+                )?
+                .with_generated_image(super::ReadImage {
+                    data: bytes,
+                    mime_type,
+                    path: file_path,
+                }),
+            )
         }
         Err(error) => {
             tool.result = Some(pb::GenerateImageResult {
@@ -394,12 +404,112 @@ fn missing(name: &str) -> Error {
 mod tests {
     use serde_json::json;
 
-    use super::{complete_web_fetch, PendingInteraction};
+    use super::{complete_generate_image, complete_web_fetch, PendingInteraction};
     use crate::{
-        cursor::protocol::proto::agent::v1 as pb,
+        cursor::{protocol::proto::agent::v1 as pb, services::images::GeneratedImage},
         model::ToolCall,
         search::{FetchedPage, WebCacheEntry},
+        store::BlobId,
     };
+
+    #[test]
+    fn generate_image_completion_persists_saved_file_path_and_data_url() {
+        let pending = PendingInteraction {
+            call: ToolCall {
+                index: 0,
+                call_id: "img-call".into(),
+                model_call_id: "model-call".into(),
+                name: "GenerateImage".into(),
+                arguments_text: r#"{"description":"a blue badge","filename":"badge.png"}"#.into(),
+                arguments: json!({"description": "a blue badge", "filename": "badge.png"}),
+                argument_error: None,
+            },
+            started_at_ms: 1,
+            conversation_id: "conv-1".into(),
+            image_save_folder: Some(r"C:\Users\demo\project".into()),
+        };
+        let saved_path = r"C:\Users\demo\project\assets\badge.png";
+        let bytes = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+        let mut completion = complete_generate_image(
+            pending,
+            Ok(GeneratedImage {
+                bytes: bytes.clone(),
+                mime_type: "image/png".into(),
+                file_path: saved_path.into(),
+            }),
+        )
+        .unwrap();
+        let image = completion
+            .take_generated_image()
+            .expect("expected generated image attachment");
+        let blob_id = BlobId::digest(&bytes);
+        completion
+            .persist_generated_image(&blob_id, &image)
+            .unwrap();
+
+        assert!(!completion.result().is_error);
+        assert!(completion
+            .result()
+            .content
+            .starts_with(&format!("Successfully generated image at: {saved_path}")));
+        assert_eq!(
+            completion
+                .result()
+                .image
+                .as_ref()
+                .map(|item| (item.path.as_str(), item.mime_type.as_str())),
+            Some((saved_path, "image/png"))
+        );
+        let Some(pb::tool_call::Tool::GenerateImageToolCall(tool)) =
+            completion.tool_call().tool.as_ref()
+        else {
+            panic!("expected GenerateImageToolCall")
+        };
+        let Some(pb::generate_image_result::Result::Success(success)) = tool
+            .result
+            .as_ref()
+            .and_then(|result| result.result.as_ref())
+        else {
+            panic!("expected GenerateImageSuccess")
+        };
+        assert_eq!(success.file_path, saved_path);
+        assert!(success.image_data.starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn generate_image_error_returns_typed_generate_image_error() {
+        let pending = PendingInteraction {
+            call: ToolCall {
+                index: 0,
+                call_id: "img-err".into(),
+                model_call_id: "model-call".into(),
+                name: "GenerateImage".into(),
+                arguments_text: r#"{"description":"a badge"}"#.into(),
+                arguments: json!({"description": "a badge"}),
+                argument_error: None,
+            },
+            started_at_ms: 1,
+            conversation_id: "conv-1".into(),
+            image_save_folder: None,
+        };
+        let completion =
+            complete_generate_image(pending, Err("Could not find ref.png.".into())).unwrap();
+        assert!(completion.result().is_error);
+        assert_eq!(completion.result().content, "Could not find ref.png.");
+        let Some(pb::tool_call::Tool::GenerateImageToolCall(tool)) =
+            completion.tool_call().tool.as_ref()
+        else {
+            panic!("expected GenerateImageToolCall")
+        };
+        let Some(pb::generate_image_result::Result::Error(error)) = tool
+            .result
+            .as_ref()
+            .and_then(|result| result.result.as_ref())
+        else {
+            panic!("expected GenerateImageError")
+        };
+        assert_eq!(error.error, "Could not find ref.png.");
+    }
 
     #[test]
     fn web_fetch_result_leads_with_cache_reminder_and_bounds_cursor_payload() {
@@ -460,6 +570,7 @@ mod tests {
             },
             started_at_ms: 1,
             conversation_id: String::new(),
+            image_save_folder: None,
         }
     }
 }

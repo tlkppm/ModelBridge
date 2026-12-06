@@ -135,11 +135,18 @@ impl ToolCompletion {
         blob_id: &BlobId,
         image: &ReadImage,
     ) -> Result<()> {
-        self.result.content = "Generated image.".into();
+        self.result.content = if image.path.is_empty() {
+            "Generated image.".into()
+        } else {
+            format!(
+                "Successfully generated image at: {}\nAlways use this absolute path when referring to the image. Do not repeat this image as a Markdown reference; it is already displayed to the user.",
+                image.path
+            )
+        };
         self.result.image = Some(ToolImageReference {
             blob_id: blob_id.to_base64(),
             mime_type: image.mime_type.clone(),
-            path: String::new(),
+            path: image.path.clone(),
         });
         let Some(pb::tool_call::Tool::GenerateImageToolCall(call)) = self.tool_call.tool.as_mut()
         else {
@@ -155,7 +162,7 @@ impl ToolCompletion {
         call.result = Some(pb::GenerateImageResult {
             result: Some(pb::generate_image_result::Result::Success(
                 pb::GenerateImageSuccess {
-                    file_path: String::new(),
+                    file_path: image.path.clone(),
                     image_data: data_url,
                 },
             )),

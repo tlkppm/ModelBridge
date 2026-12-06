@@ -7,19 +7,24 @@ use std::{
     },
 };
 
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, Mutex};
+use tokio_util::sync::CancellationToken;
 
 use crate::{cursor::protocol::proto::agent::v1 as pb, model::ToolCall, Error, Result};
 
 use super::edit::EditWrite;
 
+type InternalExecSender = oneshot::Sender<Result<pb::exec_client_message::Message>>;
+
 #[derive(Clone, Default)]
 pub struct CursorToolRuntime {
     next_id: Arc<AtomicU32>,
     execs: Arc<Mutex<HashMap<u32, PendingExec>>>,
+    internal_execs: Arc<Mutex<HashMap<u32, InternalExecSender>>>,
     interactions: Arc<Mutex<HashMap<u32, PendingInteraction>>>,
     completed: Arc<Mutex<HashMap<u32, String>>>,
     interrupted: Arc<Mutex<HashSet<u32>>>,
+    async_cancel: Arc<Mutex<CancellationToken>>,
 }
 
 pub(crate) struct PendingExec {
@@ -47,6 +52,9 @@ pub struct ExecContext {
     pub allow_subagents: bool,
     pub subagents_disabled: bool,
     pub terminals_folder: String,
+    pub project_folder: String,
+    pub artifacts_folder: Option<String>,
+    pub workspace_paths: Vec<String>,
     pub admin_command_denylist: Vec<String>,
     pub mcp_routes: HashMap<(String, String), McpRoute>,
 }
@@ -71,6 +79,23 @@ impl ExecContext {
             return false;
         }
         self.subagents_disabled || matches!(self.subagent_model, Some(SubagentModel::Disabled))
+    }
+
+    pub fn image_save_folder(&self) -> Option<&str> {
+        self.artifacts_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                let value = self.project_folder.trim();
+                (!value.is_empty()).then_some(value)
+            })
+            .or_else(|| {
+                self.workspace_paths
+                    .first()
+                    .map(|value| value.trim())
+                    .filter(|value| !value.is_empty())
+            })
     }
 
     pub fn prepare_call(&self, call: &ToolCall) -> Result<ToolCall> {
@@ -117,6 +142,7 @@ pub(crate) struct PendingInteraction {
     pub call: ToolCall,
     pub started_at_ms: u64,
     pub conversation_id: String,
+    pub image_save_folder: Option<String>,
 }
 
 impl CursorToolRuntime {
@@ -124,10 +150,22 @@ impl CursorToolRuntime {
         Self {
             next_id: self.next_id.clone(),
             execs: Arc::new(Mutex::new(HashMap::new())),
+            internal_execs: Arc::new(Mutex::new(HashMap::new())),
             interactions: Arc::new(Mutex::new(HashMap::new())),
             completed: Arc::new(Mutex::new(HashMap::new())),
             interrupted: self.interrupted.clone(),
+            async_cancel: Arc::new(Mutex::new(CancellationToken::new())),
         }
+    }
+
+    pub(crate) async fn async_cancel_token(&self) -> CancellationToken {
+        self.async_cancel.lock().await.clone()
+    }
+
+    async fn cancel_async_tasks(&self) {
+        let mut guard = self.async_cancel.lock().await;
+        let previous = std::mem::replace(&mut *guard, CancellationToken::new());
+        previous.cancel();
     }
 
     pub async fn reserve_exec(&self, call: &ToolCall, context: &ExecContext) -> Result<u32> {
@@ -198,6 +236,29 @@ impl CursorToolRuntime {
     }
 
     pub async fn reserve_interaction(&self, call: &ToolCall, conversation_id: &str) -> Result<u32> {
+        self.reserve_interaction_with_save_folder(call, conversation_id, None)
+            .await
+    }
+
+    pub(crate) async fn reserve_interaction_with_context(
+        &self,
+        call: &ToolCall,
+        context: &ExecContext,
+    ) -> Result<u32> {
+        self.reserve_interaction_with_save_folder(
+            call,
+            &context.conversation_id,
+            context.image_save_folder().map(str::to_owned),
+        )
+        .await
+    }
+
+    async fn reserve_interaction_with_save_folder(
+        &self,
+        call: &ToolCall,
+        conversation_id: &str,
+        image_save_folder: Option<String>,
+    ) -> Result<u32> {
         let id = self.next_id()?;
         self.interactions.lock().await.insert(
             id,
@@ -205,9 +266,46 @@ impl CursorToolRuntime {
                 call: call.clone(),
                 started_at_ms: now_ms(),
                 conversation_id: conversation_id.to_owned(),
+                image_save_folder,
             },
         );
         Ok(id)
+    }
+
+    pub(crate) async fn reserve_internal_exec(
+        &self,
+    ) -> Result<(
+        u32,
+        oneshot::Receiver<Result<pb::exec_client_message::Message>>,
+    )> {
+        let id = self.next_id()?;
+        let (sender, receiver) = oneshot::channel();
+        self.internal_execs.lock().await.insert(id, sender);
+        Ok((id, receiver))
+    }
+
+    pub(crate) async fn resolve_internal_exec(
+        &self,
+        id: u32,
+        message: pb::exec_client_message::Message,
+    ) -> bool {
+        let Some(sender) = self.internal_execs.lock().await.remove(&id) else {
+            return false;
+        };
+        let _ = sender.send(Ok(message));
+        true
+    }
+
+    pub(crate) async fn fail_internal_exec(&self, id: u32, error: Error) -> bool {
+        let Some(sender) = self.internal_execs.lock().await.remove(&id) else {
+            return false;
+        };
+        let _ = sender.send(Err(error));
+        true
+    }
+
+    pub(crate) async fn discard_internal_exec(&self, id: u32) {
+        self.internal_execs.lock().await.remove(&id);
     }
 
     pub async fn exec_call(&self, id: u32) -> Option<ToolCall> {
@@ -279,8 +377,16 @@ impl CursorToolRuntime {
     }
 
     pub async fn drain_running(&self) -> Vec<u32> {
+        self.cancel_async_tasks().await;
         let mut entries = self.execs.lock().await;
         let mut ids = entries.drain().map(|(id, _)| id).collect::<Vec<_>>();
+        drop(entries);
+        let mut internal = self.internal_execs.lock().await;
+        for (id, sender) in internal.drain() {
+            ids.push(id);
+            let _ = sender.send(Err(Error::Cancelled));
+        }
+        drop(internal);
         ids.sort_unstable();
         self.interactions.lock().await.clear();
         self.completed.lock().await.clear();
@@ -289,11 +395,20 @@ impl CursorToolRuntime {
     }
 
     pub async fn interrupt_for_run_replacement(&self) -> Vec<u32> {
+        self.cancel_async_tasks().await;
         let mut execs = self.execs.lock().await;
         let mut abort_ids = execs.keys().copied().collect::<Vec<_>>();
         let mut interrupted_ids = abort_ids.clone();
         execs.clear();
         drop(execs);
+
+        let mut internal = self.internal_execs.lock().await;
+        for (id, sender) in internal.drain() {
+            abort_ids.push(id);
+            interrupted_ids.push(id);
+            let _ = sender.send(Err(Error::Cancelled));
+        }
+        drop(internal);
 
         let mut interactions = self.interactions.lock().await;
         interrupted_ids.extend(interactions.keys().copied());
@@ -307,7 +422,8 @@ impl CursorToolRuntime {
     }
 
     pub async fn interrupt_for_message(&self) -> Vec<u32> {
-        let (abort_ids, interrupted_ids) = {
+        self.cancel_async_tasks().await;
+        let (mut abort_ids, mut interrupted_ids) = {
             let mut entries = self.execs.lock().await;
             let mut abort_ids = Vec::new();
             let mut interrupted_ids = Vec::new();
@@ -321,6 +437,14 @@ impl CursorToolRuntime {
             });
             (abort_ids, interrupted_ids)
         };
+        {
+            let mut internal = self.internal_execs.lock().await;
+            for (id, sender) in internal.drain() {
+                abort_ids.push(id);
+                interrupted_ids.push(id);
+                let _ = sender.send(Err(Error::Cancelled));
+            }
+        }
         let interaction_ids = {
             let mut interactions = self.interactions.lock().await;
             let ids = interactions.keys().copied().collect::<Vec<_>>();
@@ -330,7 +454,6 @@ impl CursorToolRuntime {
         let mut interrupted = self.interrupted.lock().await;
         interrupted.extend(interrupted_ids);
         interrupted.extend(interaction_ids);
-        let mut abort_ids = abort_ids;
         abort_ids.sort_unstable();
         abort_ids
     }

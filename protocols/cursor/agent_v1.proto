@@ -8583,6 +8583,11 @@ message WebSearchToolCall {
   WebSearchResult result = 2;
 }
 
+enum WriteStepOf {
+  WRITE_STEP_OF_UNSPECIFIED = 0;
+  WRITE_STEP_OF_GENERATE_IMAGE = 1;
+}
+
 // Copied from: local:agent.v1.WriteArgs (var: B_s)
 message WriteArgs {
   string path = 1;
@@ -8591,6 +8596,9 @@ message WriteArgs {
   bool return_file_content_after_write = 4;
   bytes file_bytes = 5;
   optional string encoding_hint = 6;
+  bool plan_mode = 7;
+  bool confine_to_workspace = 8;
+  WriteStepOf part_of_another_tool_call = 1001;
 }
 
 // Copied from: local:agent.v1.WriteBinaryFileRequest (var: sCf)

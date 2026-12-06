@@ -43,6 +43,9 @@ pub async fn hydrate(
         .await?
     {
         context.rules = current.rules;
+        if context.env.is_none() {
+            context.env = current.env;
+        }
         context.non_file_rules = current.non_file_rules;
         context.cloud_rule = current.cloud_rule;
         context.agent_skills = current.agent_skills;

@@ -19,6 +19,7 @@ use crate::{
         transport::{OrderedInbox, TransportHandle},
     },
     run::{CommandResult, RunEngine, RunHandle, RunPhase},
+    Error,
 };
 
 use super::{
@@ -247,6 +248,18 @@ impl ConversationRuntime {
                                         let Some(generation) = current.as_ref() else {
                                             continue;
                                         };
+                                        if let Some(wire_message) = message.message.as_ref() {
+                                            if generation
+                                                .tool_runtime
+                                                .resolve_internal_exec(
+                                                    message.id,
+                                                    wire_message.clone(),
+                                                )
+                                                .await
+                                            {
+                                                continue;
+                                            }
+                                        }
                                         match codec::client_event(
                                             &message,
                                             &generation.tool_runtime,
@@ -281,6 +294,19 @@ impl ConversationRuntime {
                                                 let Some(generation) = current.as_ref() else {
                                                     continue;
                                                 };
+                                                if generation
+                                                    .tool_runtime
+                                                    .fail_internal_exec(
+                                                        close.id,
+                                                        Error::Protocol(
+                                                            "Cursor Exec stream closed before returning a terminal result"
+                                                                .into(),
+                                                        ),
+                                                    )
+                                                    .await
+                                                {
+                                                    continue;
+                                                }
                                                 match codec::stream_closed(
                                                     close.id,
                                                     &generation.tool_runtime,
@@ -312,6 +338,19 @@ impl ConversationRuntime {
                                                 let Some(generation) = current.as_ref() else {
                                                     continue;
                                                 };
+                                                if generation
+                                                    .tool_runtime
+                                                    .fail_internal_exec(
+                                                        throw.id,
+                                                        Error::Protocol(format!(
+                                                            "Cursor exec failed: {}",
+                                                            throw.error
+                                                        )),
+                                                    )
+                                                    .await
+                                                {
+                                                    continue;
+                                                }
                                                 if generation
                                                     .tool_runtime
                                                     .is_interrupted(throw.id)
@@ -545,6 +584,7 @@ async fn start_generation(
     let tool_runtime = tool_runtime_factory.next_run();
     let tools = ToolDispatcher::with_results(
         tool_runtime.clone(),
+        Some(handle.clone()),
         results.clone(),
         dependencies.store.clone(),
         dependencies.web_cache.clone(),
