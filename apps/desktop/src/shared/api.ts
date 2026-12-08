@@ -181,6 +181,8 @@ export interface StatisticsStorage {
   database_bytes: number;
   detail_bytes: number;
   compressed_bytes: number;
+  reclaimable_bytes?: number;
+  models_config_path?: string | null;
 }
 
 export type StatisticsStorageScope = "details" | "all";

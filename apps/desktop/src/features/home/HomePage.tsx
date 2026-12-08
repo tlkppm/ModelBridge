@@ -1,102 +1,280 @@
-import { useEffect, useState } from "react";
-import { api, pluginText, type Overview } from "../../shared/api";
-import { ContributionCalendarChart } from "./charts/ContributionCalendarChart";
-import { OverviewBreakdown } from "./OverviewBreakdown";
-import { DailyTokenUsageChart } from "./charts/DailyTokenUsageChart";
-import { HomeMetrics } from "./metrics/HomeMetrics";
-import { PageContent } from "../../shell/layout/PageContent";
-import type { VirtualPageSection } from "../../shell/layout/VirtualPage";
-import { OverviewTimeRangeFilter, type OverviewRangePreset, type QuickPreset } from "./overview/OverviewTimeRangeFilter";
-import { PageActions } from "../../shell/PageActions";
-import { appStore, useAppStore } from "../../shared/store/appStore";
-import { formatTimeInput, parseTimeInput } from "../../shared/utils/parseTimeInput";
-import { modelProviderName } from "../../shared/utils/modelProvider";
-import { claudeIcon, flatColorOrganizationIcon, openAiIcon } from "../../shared/ui/icons";
+import { useEffect, useMemo, useState } from "react";
+import { X } from "lucide-react";
+import { Badge, type ModelSelectOption } from "../../components/ui";
 import { useI18n } from "../../i18n/store";
+import { api, pluginText, type Overview } from "../../shared/api";
+import { appStore, useAppStore } from "../../shared/store/appStore";
+import { modelProviderName } from "../../shared/utils/modelProvider";
+import { formatTimeInput, parseTimeInput } from "../../shared/utils/parseTimeInput";
+import { PageShell } from "../../shell/PageShell";
+import {
+  ContributionCalendarChart,
+  type CalendarYearOption,
+  type ContributionDay,
+} from "./charts/ContributionCalendarChart";
+import { DailyTokenUsageChart, type DailyTokenUsage } from "./charts/DailyTokenUsageChart";
+import { HomeMetrics } from "./metrics/HomeMetrics";
+import { OverviewBreakdown } from "./OverviewBreakdown";
+import {
+  OverviewTimeRangeFilter,
+  type OverviewRangePreset,
+  type QuickDurationPreset,
+} from "./overview/OverviewTimeRangeFilter";
 
 type TimeRange = { startMs: number; endMs: number };
 
 const CALENDAR_DAYS = 365;
-const DAY_MS = 24 * 60 * 60_000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+const MIN_ALL_SERIES_BUCKETS = 30;
 
-function contributionCalendarData(overview: Overview, endMs: number) {
-  const tokensByDate = new Map<string, number>();
-  for (const bucket of overview.token_usage_series) {
-    const date = new Date(bucket.bucket_start_ms).toISOString().slice(0, 10);
-    const tokens = bucket.input_tokens + bucket.cache_read_tokens + bucket.cache_write_tokens + bucket.output_tokens;
-    tokensByDate.set(date, (tokensByDate.get(date) ?? 0) + tokens);
-  }
-  const lastDay = new Date(Math.max(0, endMs - 1));
-  lastDay.setUTCHours(0, 0, 0, 0);
-  const firstDayMs = lastDay.getTime() - (CALENDAR_DAYS - 1) * DAY_MS;
-  return Array.from({ length: CALENDAR_DAYS }, (_, offset) => {
-    const date = new Date(firstDayMs + offset * DAY_MS).toISOString().slice(0, 10);
-    return { date, tokens: tokensByDate.get(date) ?? 0 };
-  });
+function presetRange(
+  preset: Exclude<OverviewRangePreset, "custom" | "all">,
+  nowMs: number,
+): TimeRange {
+  if (preset === "24h") return { startMs: nowMs - DAY_MS, endMs: nowMs };
+  if (preset === "7d") return { startMs: nowMs - 7 * DAY_MS, endMs: nowMs };
+  return { startMs: nowMs - 30 * DAY_MS, endMs: nowMs };
 }
 
-function presetRange(preset: Exclude<OverviewRangePreset, "custom">, now = new Date()): TimeRange {
+function quickDurationRange(preset: QuickDurationPreset, now = new Date()): TimeRange {
   const endMs = now.getTime();
   if (preset === "today") {
     const start = new Date(now);
     start.setHours(0, 0, 0, 0);
     return { startMs: start.getTime(), endMs };
   }
-  if (preset === "month") {
-    const start = new Date(now);
-    start.setMonth(start.getMonth() - 1);
-    return { startMs: start.getTime(), endMs };
+  const durationMs =
+    preset === "10m" ? 10 * MINUTE_MS : preset === "1h" ? HOUR_MS : 4 * HOUR_MS;
+  return { startMs: endMs - durationMs, endMs };
+}
+
+function buildContributionDays(
+  overview: Overview,
+  selectedYear: CalendarYearOption,
+  endMs: number,
+): ContributionDay[] {
+  const tokensByDate = new Map<string, number>();
+  for (const bucket of overview.token_usage_series) {
+    const date = new Date(bucket.bucket_start_ms).toISOString().slice(0, 10);
+    const tokens =
+      bucket.input_tokens +
+      bucket.cache_read_tokens +
+      bucket.cache_write_tokens +
+      bucket.output_tokens;
+    tokensByDate.set(date, (tokensByDate.get(date) ?? 0) + tokens);
   }
-  const duration = preset === "ten-minutes" ? 10 * 60_000
-    : preset === "hour" ? 60 * 60_000
-    : 7 * 24 * 60 * 60_000;
-  return { startMs: now.getTime() - duration, endMs };
+
+  if (selectedYear === "rolling") {
+    const lastDay = new Date(Math.max(0, endMs - 1));
+    lastDay.setUTCHours(0, 0, 0, 0);
+    const firstDayMs = lastDay.getTime() - (CALENDAR_DAYS - 1) * DAY_MS;
+    return Array.from({ length: CALENDAR_DAYS }, (_, offset) => {
+      const date = new Date(firstDayMs + offset * DAY_MS).toISOString().slice(0, 10);
+      return { date, tokens: tokensByDate.get(date) ?? 0 };
+    });
+  }
+
+  const startMs = Date.UTC(selectedYear, 0, 1, 0, 0, 0);
+  const nextYearMs = Date.UTC(selectedYear + 1, 0, 1, 0, 0, 0);
+  const totalDays = Math.round((nextYearMs - startMs) / DAY_MS);
+  return Array.from({ length: totalDays }, (_, offset) => {
+    const date = new Date(startMs + offset * DAY_MS).toISOString().slice(0, 10);
+    return { date, tokens: tokensByDate.get(date) ?? 0 };
+  });
+}
+
+function trimLeadingEmptyBuckets(series: DailyTokenUsage[]): DailyTokenUsage[] {
+  if (series.length <= MIN_ALL_SERIES_BUCKETS) return series;
+  const firstNonZeroIndex = series.findIndex(
+    (bucket) =>
+      bucket.inputTokens +
+        bucket.cacheReadTokens +
+        bucket.cacheWriteTokens +
+        bucket.outputTokens >
+      0,
+  );
+  if (firstNonZeroIndex === -1) return series.slice(-MIN_ALL_SERIES_BUCKETS);
+  const maxStart = Math.max(0, series.length - MIN_ALL_SERIES_BUCKETS);
+  return series.slice(Math.min(firstNonZeroIndex, maxStart));
+}
+
+function formatProviderHost(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return t("未知");
+  try {
+    return new URL(trimmed).hostname.toLowerCase() || trimmed;
+  } catch {
+    try {
+      return new URL(`https://${trimmed}`).hostname.toLowerCase() || trimmed;
+    } catch {
+      return trimmed;
+    }
+  }
 }
 
 export function HomePage() {
-  const { overview, busy, models, plugins, calls } = useAppStore();
+  const { overview, models, plugins, calls } = useAppStore();
   const { locale } = useI18n();
-  const [preset, setPreset] = useState<OverviewRangePreset>("month");
-  const [quick, setQuick] = useState<QuickPreset | null>(null);
+  const [preset, setPreset] = useState<OverviewRangePreset>("30d");
+  const [quick, setQuick] = useState<QuickDurationPreset | null>(null);
   const [customRange, setCustomRange] = useState<TimeRange | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
-  const [selectedModels, setSelectedModels] = useState<string[]>([]);
-  const [appliedModels, setAppliedModels] = useState<string[]>([]);
+  const [selectedModel, setSelectedModel] = useState("");
+  const [selectedProvider, setSelectedProvider] = useState("");
+  const [calendarYear, setCalendarYear] = useState<CalendarYearOption>("rolling");
   const [rangeOverview, setRangeOverview] = useState<Overview | null>(null);
   const [rangeBusy, setRangeBusy] = useState(false);
+  const [calendarOverview, setCalendarOverview] = useState<Overview | null>(null);
+  const [calendarBusy, setCalendarBusy] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const selectedRange = preset === "custom" ? customRange : presetRange(preset);
+
+  const nowAnchorMs = useMemo(
+    () => Date.now(),
+    [preset, customRange, overview, refreshVersion],
+  );
+
+  const selectedRange = useMemo<TimeRange | null>(() => {
+    if (preset === "all") return null;
+    if (preset === "custom") return customRange;
+    return presetRange(preset, nowAnchorMs);
+  }, [preset, customRange, nowAnchorMs]);
+
+  const activeModelHashes = useMemo(() => {
+    if (selectedModel) return [selectedModel];
+    if (!selectedProvider) return [];
+    const hashes = new Set<string>();
+    for (const model of models) {
+      if (model.base_url === selectedProvider) hashes.add(model.model_hash);
+    }
+    for (const call of calls) {
+      if (call.provider_url === selectedProvider && call.model_hash) {
+        hashes.add(call.model_hash);
+      }
+    }
+    return [...hashes];
+  }, [selectedModel, selectedProvider, models, calls]);
+
+  const modelHashesKey = activeModelHashes.join(",");
 
   useEffect(() => {
-    if (!selectedRange) return;
+    if (preset === "all" && activeModelHashes.length === 0) {
+      setRangeOverview(null);
+      setRangeBusy(false);
+      return;
+    }
+
+    const requestFilter =
+      preset === "all"
+        ? {
+            startMs: 0,
+            endMs: nowAnchorMs,
+            modelHashes: activeModelHashes,
+            bucketMs: DAY_MS,
+          }
+        : selectedRange
+          ? {
+              startMs: selectedRange.startMs,
+              endMs: selectedRange.endMs,
+              modelHashes: activeModelHashes.length > 0 ? activeModelHashes : undefined,
+            }
+          : null;
+
+    if (!requestFilter) return;
+
     let active = true;
     setRangeBusy(true);
-    void api.overview({
-      ...selectedRange,
-      modelHashes: appliedModels,
-    }).then((next) => {
-      if (active) setRangeOverview(next);
-    }).finally(() => {
-      if (active) setRangeBusy(false);
-    });
-    return () => { active = false; };
-  }, [preset, customRange, overview, refreshVersion, appliedModels]);
+    void api
+      .overview(requestFilter)
+      .then((next) => {
+        if (active) setRangeOverview(next);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setRangeBusy(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [preset, selectedRange, modelHashesKey, nowAnchorMs, refreshVersion]);
+
+  useEffect(() => {
+    if (calendarYear === "rolling" && activeModelHashes.length === 0) {
+      setCalendarOverview(null);
+      setCalendarBusy(false);
+      return;
+    }
+
+    const requestFilter =
+      calendarYear === "rolling"
+        ? {
+            startMs: nowAnchorMs - CALENDAR_DAYS * DAY_MS,
+            endMs: nowAnchorMs,
+            modelHashes: activeModelHashes,
+            bucketMs: DAY_MS,
+          }
+        : {
+            startMs: Date.UTC(calendarYear, 0, 1, 0, 0, 0),
+            endMs: Date.UTC(calendarYear + 1, 0, 1, 0, 0, 0),
+            modelHashes: activeModelHashes.length > 0 ? activeModelHashes : undefined,
+            bucketMs: DAY_MS,
+          };
+
+    let active = true;
+    setCalendarBusy(true);
+    void api
+      .overview(requestFilter)
+      .then((next) => {
+        if (active) setCalendarOverview(next);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setCalendarBusy(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [calendarYear, modelHashesKey, nowAnchorMs, refreshVersion]);
 
   const filteredOverview = rangeOverview ?? overview;
-  const filteredCalls = calls.filter((call) => {
-    if (selectedRange && (call.created_at_ms < selectedRange.startMs || call.created_at_ms >= selectedRange.endMs)) return false;
-    return appliedModels.length === 0 || (call.model_hash !== null && appliedModels.includes(call.model_hash));
-  });
-  const dailyTokenUsage = filteredOverview.token_usage_series.map((bucket) => ({
-    bucketStartMs: bucket.bucket_start_ms,
-    inputTokens: bucket.input_tokens,
-    cacheReadTokens: bucket.cache_read_tokens,
-    cacheWriteTokens: bucket.cache_write_tokens,
-    outputTokens: bucket.output_tokens,
-  }));
-  const contribution = contributionCalendarData(filteredOverview, selectedRange?.endMs ?? Date.now());
+
+  const timeFilteredCalls = useMemo(
+    () =>
+      selectedRange
+        ? calls.filter(
+            (call) =>
+              call.created_at_ms >= selectedRange.startMs &&
+              call.created_at_ms < selectedRange.endMs,
+          )
+        : calls,
+    [calls, selectedRange],
+  );
+
+  const dailyTokenUsage = useMemo(() => {
+    const raw: DailyTokenUsage[] = filteredOverview.token_usage_series.map((bucket) => ({
+      bucketStartMs: bucket.bucket_start_ms,
+      inputTokens: bucket.input_tokens,
+      cacheReadTokens: bucket.cache_read_tokens,
+      cacheWriteTokens: bucket.cache_write_tokens,
+      outputTokens: bucket.output_tokens,
+    }));
+    return preset === "all" ? trimLeadingEmptyBuckets(raw) : raw;
+  }, [filteredOverview.token_usage_series, preset]);
+
+  const contributionSource = calendarOverview ?? overview;
+  const contribution = useMemo(
+    () => buildContributionDays(contributionSource, calendarYear, nowAnchorMs),
+    [contributionSource, calendarYear, nowAnchorMs],
+  );
+
+  const availableYears = useMemo(() => {
+    const currentYear = new Date(nowAnchorMs).getUTCFullYear();
+    return [currentYear, currentYear - 1, currentYear - 2];
+  }, [nowAnchorMs]);
+
   const metrics = {
     llmCalls: filteredOverview.metrics.llm_calls,
     successfulCalls: filteredOverview.metrics.successful_calls,
@@ -106,108 +284,163 @@ export function HomePage() {
     cacheReadTokens: filteredOverview.metrics.cache_read_tokens,
     cacheWriteTokens: filteredOverview.metrics.cache_write_tokens,
   };
+
+  const modelOptions = useMemo<ModelSelectOption[]>(
+    () => [
+      ...models.map((model) => ({
+        value: model.model_hash,
+        label: model.display_name,
+        description: model.model_id,
+        group: modelProviderName(model),
+      })),
+      ...plugins.flatMap((plugin) =>
+        plugin.providers.flatMap((provider) =>
+          provider.configured
+            ? provider.models
+                .filter((model) => model.enabled)
+                .map((model) => ({
+                  value: model.id,
+                  label: model.displayName,
+                  description: model.modelId,
+                  group: pluginText(provider.displayName, locale) || model.pluginName,
+                }))
+            : [],
+        ),
+      ),
+    ],
+    [models, plugins, locale],
+  );
+
   const openCustom = (open: boolean) => {
     if (open && !customStart && !customEnd) {
       const now = new Date();
       setCustomEnd(formatTimeInput(now));
-      setCustomStart(formatTimeInput(new Date(now.getTime() - 60 * 60_000)));
+      setCustomStart(formatTimeInput(new Date(now.getTime() - HOUR_MS)));
     }
     setCustomOpen(open);
   };
+
   const applyCustom = () => {
     const startMs = parseTimeInput(customStart);
     const endMs = parseTimeInput(customEnd);
     if (startMs === null || endMs === null || startMs >= endMs) return;
     setCustomRange({ startMs, endMs });
-    setAppliedModels(selectedModels);
     setQuick(null);
     setPreset("custom");
     setCustomOpen(false);
   };
-  const selectQuick = (durationMs: number) => {
-    const end = new Date();
-    const start = new Date(end.getTime() - durationMs);
-    setCustomStart(formatTimeInput(start));
-    setCustomEnd(formatTimeInput(end));
-    setCustomRange({ startMs: start.getTime(), endMs: end.getTime() });
-    setAppliedModels(selectedModels);
-    setQuick(durationMs === 4 * 60 * 60_000 ? "four-hours" : "twenty-four-hours");
+
+  const selectQuick = (nextQuick: QuickDurationPreset) => {
+    const range = quickDurationRange(nextQuick);
+    setCustomStart(formatTimeInput(new Date(range.startMs)));
+    setCustomEnd(formatTimeInput(new Date(range.endMs)));
+    setCustomRange(range);
+    setQuick(nextQuick);
     setPreset("custom");
     setCustomOpen(false);
   };
+
   const selectPreset = (value: Exclude<OverviewRangePreset, "custom">) => {
     setPreset(value);
     setQuick(null);
     setCustomOpen(false);
   };
+
+  const handleModelChange = (modelHash: string) => {
+    setSelectedModel(modelHash);
+    if (modelHash) setSelectedProvider("");
+  };
+
+  const handleProviderChange = (providerUrl: string) => {
+    setSelectedProvider(providerUrl);
+    if (providerUrl) setSelectedModel("");
+  };
+
+  const clearFilters = () => {
+    setSelectedModel("");
+    setSelectedProvider("");
+  };
+
   const refresh = async () => {
     await appStore.refresh();
     setRefreshVersion((version) => version + 1);
   };
-  const iconFor = (type: string) => type === "anthropic" ? claudeIcon : openAiIcon;
-  const modelOptions = [
-    ...models.map((model) => ({
-      value: model.model_hash,
-      label: model.display_name,
-      group: modelProviderName(model),
-      icon: iconFor(model.type),
-    })),
-    ...plugins.flatMap((plugin) => plugin.providers.flatMap((provider) =>
-      provider.configured ? provider.models.filter((model) => model.enabled).map((model) => ({
-        value: model.id,
-        label: model.displayName,
-        group: pluginText(provider.displayName, locale) || model.pluginName,
-        iconSrc: model.icon || undefined,
-        icon: model.icon ? undefined : flatColorOrganizationIcon,
-      })) : [],
-    )),
-  ];
-  const sections: VirtualPageSection[] = [
-    {
-      key: "daily-token-usage",
-      estimatedHeight: 240,
-      content: <DailyTokenUsageChart
-        data={dailyTokenUsage}
-        granularity={filteredOverview.token_usage_granularity}
-      />,
-    },
-    {
-      key: "metrics",
-      estimatedHeight: 130,
-      content: <HomeMetrics data={metrics} refreshVersion={refreshVersion} />,
-    },
 
-    {
-      key: "breakdown",
-      estimatedHeight: 250,
-      content: <OverviewBreakdown calls={filteredCalls} />,
-    },
-    {
-      key: "activity",
-      estimatedHeight: 106,
-      content: <ContributionCalendarChart data={contribution} />,
-    },
-  ];
+  const customRangeBadge =
+    preset === "custom" && customRange ? (
+      <Badge variant="accent" size="sm">
+        {formatTimeInput(new Date(customRange.startMs))} - {formatTimeInput(new Date(customRange.endMs))}
+      </Badge>
+    ) : undefined;
 
-  return <>
-    <PageActions><OverviewTimeRangeFilter
-      value={preset}
-      quick={quick}
-      customOpen={customOpen}
-      customStart={customStart}
-      customEnd={customEnd}
-      modelOptions={modelOptions}
-      selectedModels={selectedModels}
-      busy={busy || rangeBusy}
-      onSelect={selectPreset}
-      onQuickSelect={selectQuick}
-      onCustomOpenChange={openCustom}
-      onCustomStartChange={setCustomStart}
-      onCustomEndChange={setCustomEnd}
-      onSelectedModelsChange={setSelectedModels}
-      onCustomApply={applyCustom}
+  const activeProviderBadge = selectedProvider ? (
+    <button
+      type="button"
+      onClick={() => setSelectedProvider("")}
+      className="inline-flex items-center gap-1 rounded-full border border-accent/25 bg-accent-soft px-2.5 py-0.5 text-xs font-medium text-accent transition-colors hover:bg-active"
+    >
+      <span>{t("供应商")}</span>
+      <span>{formatProviderHost(selectedProvider)}</span>
+      <X className="h-3 w-3" />
+    </button>
+  ) : undefined;
+
+  return (
+    <PageShell
+      title={t("数据概览")}
+      badge={
+        customRangeBadge || activeProviderBadge ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {customRangeBadge}
+            {activeProviderBadge}
+          </div>
+        ) : undefined
+      }
+      showRefresh
       onRefresh={() => void refresh()}
-    /></PageActions>
-    <PageContent title={t("概览")} sections={sections} />
-  </>;
+      actions={
+        <OverviewTimeRangeFilter
+          value={preset}
+          quick={quick}
+          customOpen={customOpen}
+          customStart={customStart}
+          customEnd={customEnd}
+          modelOptions={modelOptions}
+          selectedModel={selectedModel}
+          onSelect={selectPreset}
+          onQuickSelect={selectQuick}
+          onCustomOpenChange={openCustom}
+          onCustomStartChange={setCustomStart}
+          onCustomEndChange={setCustomEnd}
+          onSelectedModelChange={handleModelChange}
+          onCustomApply={applyCustom}
+        />
+      }
+    >
+      <div className="space-y-5">
+        <HomeMetrics data={metrics} refreshVersion={refreshVersion} loading={rangeBusy} />
+        <DailyTokenUsageChart
+          data={dailyTokenUsage}
+          granularity={filteredOverview.token_usage_granularity}
+          loading={rangeBusy}
+        />
+        <OverviewBreakdown
+          calls={timeFilteredCalls}
+          selectedModel={selectedModel}
+          selectedProvider={selectedProvider}
+          onSelectModel={handleModelChange}
+          onSelectProvider={handleProviderChange}
+          onOpenCall={(callId) => void appStore.openCallDetails(callId)}
+          onClearFilters={clearFilters}
+        />
+        <ContributionCalendarChart
+          data={contribution}
+          selectedYear={calendarYear}
+          availableYears={availableYears}
+          onYearChange={setCalendarYear}
+          loading={calendarBusy}
+        />
+      </div>
+    </PageShell>
+  );
 }

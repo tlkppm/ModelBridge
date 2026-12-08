@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { staticI18nPlugin } from "./plugins/static-i18n-plugin.ts";
@@ -10,7 +11,7 @@ const demoOutput = fileURLToPath(new URL("../docs/public/product-demo", import.m
 export default defineConfig({
   root: desktopRoot,
   base: "/product-demo/",
-  plugins: [staticI18nPlugin(), react()],
+  plugins: [staticI18nPlugin(), tailwindcss(), react()],
   publicDir: false,
   build: {
     outDir: demoOutput,

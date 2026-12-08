@@ -1,6 +1,4 @@
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
-use uuid::Uuid;
 
 use crate::{model::ModelType, Error, Result};
 
@@ -39,71 +37,23 @@ pub struct ProviderConnection {
 
 impl Store {
     pub async fn provider_connections(&self) -> Result<Vec<ProviderConnection>> {
-        sqlx::query(
-            "SELECT p.provider_id, p.name, p.model_type, p.base_url, p.use_full_url,
-                    p.api_key, p.custom_headers_enabled, p.custom_headers_json,
-                    COUNT(m.model_hash) AS model_count, p.created_at_ms, p.updated_at_ms
-             FROM provider_connections p
-             LEFT JOIN model_configs m ON m.provider_id = p.provider_id
-             GROUP BY p.provider_id
-             ORDER BY p.name, p.provider_id",
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(provider_from_row)
-        .collect()
+        Ok(self.models.provider_connections().await)
     }
 
     pub async fn provider_connection(
         &self,
         provider_id: &str,
     ) -> Result<Option<ProviderConnection>> {
-        sqlx::query(
-            "SELECT p.provider_id, p.name, p.model_type, p.base_url, p.use_full_url,
-                    p.api_key, p.custom_headers_enabled, p.custom_headers_json,
-                    COUNT(m.model_hash) AS model_count, p.created_at_ms, p.updated_at_ms
-             FROM provider_connections p
-             LEFT JOIN model_configs m ON m.provider_id = p.provider_id
-             WHERE p.provider_id = ?
-             GROUP BY p.provider_id",
-        )
-        .bind(provider_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .map(provider_from_row)
-        .transpose()
+        Ok(self.models.provider_connection(provider_id).await)
     }
 
     pub async fn create_provider_connection(
         &self,
         input: &ProviderConnectionInput,
     ) -> Result<ProviderConnection> {
-        let input = normalize_provider_input(input)?;
-        let provider_id = format!("provider:fit-{}", Uuid::new_v4());
-        let now = now_ms();
-        let _write = self.writes.lock().await;
-        sqlx::query(
-            "INSERT INTO provider_connections(
-                provider_id, name, model_type, base_url, use_full_url, api_key,
-                custom_headers_enabled, custom_headers_json, created_at_ms, updated_at_ms
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&provider_id)
-        .bind(&input.name)
-        .bind(input.model_type.as_str())
-        .bind(&input.base_url)
-        .bind(input.use_full_url)
-        .bind(&input.api_key)
-        .bind(input.custom_headers_enabled)
-        .bind(serde_json::to_string(&input.custom_headers)?)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        self.provider_connection(&provider_id)
-            .await?
-            .ok_or_else(|| Error::Store("created provider connection disappeared".into()))
+        self.models
+            .create_provider_connection(input, now_ms())
+            .await
     }
 
     pub async fn update_provider_connection(
@@ -111,83 +61,19 @@ impl Store {
         provider_id: &str,
         input: &ProviderConnectionInput,
     ) -> Result<ProviderConnection> {
-        let input = normalize_provider_input(input)?;
-        let current = self
-            .provider_connection(provider_id)
-            .await?
-            .ok_or_else(|| Error::RunNotFound(format!("provider {provider_id}")))?;
-        if current.model_count > 0 && current.model_type != input.model_type {
-            return Err(Error::Config(
-                "cannot change provider protocol while models use it".into(),
-            ));
-        }
-        let now = now_ms();
-        let _write = self.writes.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        let result = sqlx::query(
-            "UPDATE provider_connections SET name = ?, model_type = ?, base_url = ?,
-                use_full_url = ?, api_key = ?, custom_headers_enabled = ?,
-                custom_headers_json = ?, updated_at_ms = ? WHERE provider_id = ?",
-        )
-        .bind(&input.name)
-        .bind(input.model_type.as_str())
-        .bind(&input.base_url)
-        .bind(input.use_full_url)
-        .bind(&input.api_key)
-        .bind(input.custom_headers_enabled)
-        .bind(serde_json::to_string(&input.custom_headers)?)
-        .bind(now)
-        .bind(provider_id)
-        .execute(&mut *transaction)
-        .await?;
-        if result.rows_affected() != 1 {
-            return Err(Error::RunNotFound(format!("provider {provider_id}")));
-        }
-        sqlx::query(
-            "UPDATE model_configs SET model_type = ?, base_url = ?, use_full_url = ?,
-                api_key = ?, custom_headers_enabled = ?, custom_headers_json = ?, updated_at_ms = ?
-             WHERE provider_id = ?",
-        )
-        .bind(input.model_type.as_str())
-        .bind(&input.base_url)
-        .bind(input.use_full_url)
-        .bind(&input.api_key)
-        .bind(input.custom_headers_enabled)
-        .bind(serde_json::to_string(&input.custom_headers)?)
-        .bind(now)
-        .bind(provider_id)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        self.provider_connection(provider_id)
-            .await?
-            .ok_or_else(|| Error::Store("updated provider connection disappeared".into()))
+        self.models
+            .update_provider_connection(provider_id, input, now_ms())
+            .await
     }
 
     pub async fn delete_provider_connection(&self, provider_id: &str) -> Result<()> {
-        let _write = self.writes.lock().await;
-        let model_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM model_configs WHERE provider_id = ?")
-                .bind(provider_id)
-                .fetch_one(&self.pool)
-                .await?;
-        if model_count > 0 {
-            return Err(Error::Config(format!(
-                "provider connection is used by {model_count} models"
-            )));
-        }
-        let result = sqlx::query("DELETE FROM provider_connections WHERE provider_id = ?")
-            .bind(provider_id)
-            .execute(&self.pool)
-            .await?;
-        if result.rows_affected() != 1 {
-            return Err(Error::RunNotFound(format!("provider {provider_id}")));
-        }
-        Ok(())
+        self.models.delete_provider_connection(provider_id).await
     }
 }
 
-fn normalize_provider_input(input: &ProviderConnectionInput) -> Result<ProviderConnectionInput> {
+pub(super) fn normalize_provider_input(
+    input: &ProviderConnectionInput,
+) -> Result<ProviderConnectionInput> {
     let name = input.name.trim();
     if name.is_empty() {
         return Err(Error::Config("provider name cannot be empty".into()));
@@ -219,22 +105,6 @@ fn normalize_provider_input(input: &ProviderConnectionInput) -> Result<ProviderC
         api_key: api_key.to_owned(),
         custom_headers_enabled: input.custom_headers_enabled,
         custom_headers: input.custom_headers.clone(),
-    })
-}
-
-fn provider_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ProviderConnection> {
-    Ok(ProviderConnection {
-        provider_id: row.try_get("provider_id")?,
-        name: row.try_get("name")?,
-        model_type: row.try_get::<String, _>("model_type")?.parse()?,
-        base_url: row.try_get("base_url")?,
-        use_full_url: row.try_get("use_full_url")?,
-        api_key: row.try_get("api_key")?,
-        custom_headers_enabled: row.try_get("custom_headers_enabled")?,
-        custom_headers: serde_json::from_str(row.try_get("custom_headers_json")?)?,
-        model_count: row.try_get("model_count")?,
-        created_at_ms: row.try_get("created_at_ms")?,
-        updated_at_ms: row.try_get("updated_at_ms")?,
     })
 }
 

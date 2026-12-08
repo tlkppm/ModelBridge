@@ -1,236 +1,418 @@
-import { useState } from "react";
-import type { LlmCall } from "../../shared/api";
-import controls from "../../shared/ui/Controls.module.scss";
-import { DataTable, type DataTableColumn } from "../../shared/ui/DataTable";
-import { Icon } from "../../shared/ui/Icon";
-import { TooltipTrigger } from "../../shared/ui/TooltipTrigger";
-import { eyeIcon } from "../../shared/ui/icons";
-import styles from "./CallTable.module.scss";
+import { useMemo } from "react";
+import {
+  Activity,
+  Ban,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  FileText,
+  HelpCircle,
+  Loader2,
+  RotateCcw,
+  XCircle,
+  Zap,
+} from "lucide-react";
+import {
+  Badge,
+  Button,
+  Card,
+  DataTable,
+  EmptyState,
+  Pagination,
+  Tooltip,
+  type DataTableColumn,
+} from "../../components/ui";
+import type { LlmCall, TokenPricingSettings } from "../../shared/api";
+import { formatCompactInteger, formatInteger } from "../../shared/utils/numberFormat";
+import {
+  formatCompactTime,
+  formatDuration,
+  formatExactMs,
+  formatFullTime,
+  formatPercent,
+  formatProtocolLabel,
+  formatRouteLabel,
+  formatUsd,
+  getCallStatusMeta,
+  getHttpStatusVariant,
+  shortenId,
+  summarizeCallTokens,
+  type NormalizedCallStatus,
+} from "./callFormat";
 
-const value = (input: string | number | null) => input ?? "-";
-const milliseconds = (input: number | null) => input == null ? "-" : `${input} ms`;
-
-export function CallTable({ calls, onDetails }: { calls: LlmCall[]; onDetails: (call: LlmCall) => void }) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const toggleExpanded = (callId: string) => setExpanded((current) => {
-    const next = new Set(current);
-    if (next.has(callId)) next.delete(callId);
-    else next.add(callId);
-    return next;
-  });
-  const columns: DataTableColumn<LlmCall>[] = [
-    {
-      key: "status",
-      header: t("状态"),
-      render: (call) => (
-        <span
-          className={[styles.status, styles[call.status]]
-            .filter(Boolean)
-            .join(" ")}
-        >
-          {call.status}
-        </span>
-      ),
-    },
-
-    {
-      key: "display_name",
-      header: t("显示名称"),
-      render: (call) => call.display_name,
-      title: (call) => call.display_name,
-    },
-    {
-      key: "created_at",
-      header: t("时间"),
-      render: (call) => new Date(call.created_at_ms).toLocaleString(),
-    },
-    {
-      key: "model_id",
-      header: t("模型名称"),
-      render: (call) => call.model_id,
-      title: (call) => call.model_id,
-    },
-    {
-      key: "reasoning_effort",
-      header: t("思考强度"),
-      render: (call) => value(call.reasoning_effort),
-    },
-    {
-      key: "fast",
-      header: "Fast",
-      render: (call) => call.fast == null ? "-" : call.fast ? t("是") : t("否"),
-    },
-
-    {
-      key: "call_kind",
-      header: t("调用类型"),
-      render: (call) =>
-        call.call_kind === "cursor_official" ? t("Cursor 官方") : "LLM",
-    },
-    {
-      key: "route",
-      header: t("路由"),
-      render: (call) =>
-        call.route === "cursor_official" ? t("Cursor 官方") : "BYOK",
-    },
-
-    // { key: "model_hash", header: "Model Hash", render: (call) => value(call.model_hash), title: (call) => call.model_hash ?? undefined },
-    // { key: "provider_type", header: t("供应商类型"), render: (call) => call.provider_type },
-    // { key: "provider_url", header: t("供应商地址"), render: (call) => call.provider_url, title: (call) => call.provider_url },
-    // { key: "request_type", header: t("最终请求类型"), render: (call) => call.request_type },
-    // { key: "request_url", header: t("最终请求地址"), render: (call) => call.request_url, title: (call) => call.request_url },
-    {
-      key: "finish_reason",
-      header: "Finish Reason",
-      render: (call) => value(call.finish_reason),
-    },
-    { key: "http", header: "HTTP", render: (call) => value(call.http_status) },
-    {
-      key: "duration",
-      header: t("耗时"),
-      render: (call) => milliseconds(call.duration_ms),
-    },
-    {
-      key: "ttfb",
-      header: "TTFB",
-      render: (call) => milliseconds(call.ttfb_ms),
-    },
-    {
-      key: "ttfr",
-      header: "TTFR",
-      render: (call) => milliseconds(call.ttfr_ms),
-    },
-    {
-      key: "ttft",
-      header: "TTFT",
-      render: (call) => milliseconds(call.ttft_ms),
-    },
-    {
-      key: "input_tokens",
-      header: "Input Token",
-      render: (call) => value(call.input_tokens),
-    },
-    {
-      key: "output_tokens",
-      header: "Output Token",
-      render: (call) => value(call.output_tokens),
-    },
-    {
-      key: "total_tokens",
-      header: "Total Token",
-      render: (call) => value(call.total_tokens),
-    },
-    {
-      key: "cache_read",
-      header: "Cache Read",
-      render: (call) => value(call.cache_read_tokens),
-    },
-    {
-      key: "cache_write",
-      header: "Cache Write",
-      render: (call) => value(call.cache_write_tokens),
-    },
-    {
-      key: "reasoning_tokens",
-      header: "Reasoning Token",
-      render: (call) => value(call.reasoning_tokens),
-    },
-    {
-      key: "message_count",
-      header: t("消息数"),
-      render: (call) => call.message_count,
-    },
-    {
-      key: "tool_count",
-      header: t("工具数"),
-      render: (call) => call.tool_count,
-    },
-    {
-      key: "detailed",
-      header: t("详细记录"),
-      render: (call) => (call.detailed ? t("是") : t("否")),
-    },
-
-    {
-      key: "error_kind",
-      header: "Error Kind",
-      render: (call) => value(call.error_kind),
-      title: (call) => call.error_kind ?? undefined,
-    },
-    {
-      key: "error_message",
-      header: "Error Message",
-      render: (call) => value(call.error_message),
-      title: (call) => call.error_message ?? undefined,
-    },
-    {
-      key: "call_id",
-      header: "Call ID",
-      render: (call) => call.call_id,
-      title: (call) => call.call_id,
-    },
-    {
-      key: "run_id",
-      header: "Run ID",
-      render: (call) => call.run_id,
-      title: (call) => call.run_id,
-    },
-    {
-      key: "conversation_id",
-      header: "Conversation ID",
-      render: (call) => call.conversation_id,
-      title: (call) => call.conversation_id,
-    },
-    {
-      key: "call_index",
-      header: "Call Index",
-      render: (call) => call.provider_call_index,
-    },
-    {
-      key: "actions",
-      header: t("操作"),
-      sticky: "right",
-      render: (call) => (
-        <TooltipTrigger label={t("查看详情")}>
-          <button
-            className={controls.iconButton}
-            aria-label={t("查看详情")}
-            onClick={() => onDetails(call)}
-          >
-            <Icon icon={eyeIcon} size="1.1em" />
-          </button>
-        </TooltipTrigger>
-      ),
-    },
-  ];
-  return <DataTable
-    rows={calls}
-    columns={columns}
-    rowKey={(call) => call.call_id}
-    minWidth={4180}
-    expandedKeys={expanded}
-    onToggleExpanded={(key) => toggleExpanded(String(key))}
-    renderExpanded={(call) => <CallRowDetails call={call} onDetails={onDetails} />}
-  />;
+export interface CallTableProps {
+  calls: LlmCall[];
+  pricing: TokenPricingSettings;
+  selectedCallId?: string | null;
+  page: number;
+  pageSize?: number;
+  onPageChange: (page: number) => void;
+  onSelectCall: (call: LlmCall) => void;
+  onOpenWindow: (call: LlmCall) => void;
+  hasActiveFilters?: boolean;
+  onResetFilters?: () => void;
 }
 
-function CallRowDetails({ call, onDetails }: { call: LlmCall; onDetails: (call: LlmCall) => void }) {
-  const values = [
-    [t("供应商"), call.provider_url],
-    [t("请求类型"), call.request_type],
-    [t("请求地址"), call.request_url],
-    [t("排队耗时"), milliseconds(call.queue_ms)],
-    [t("首字节"), milliseconds(call.ttfb_ms)],
-    [t("首个有效响应"), milliseconds(call.ttfr_ms)],
-    [t("首个文本"), milliseconds(call.ttft_ms)],
-    [t("请求字节"), value(call.request_bytes)],
-    [t("响应字节"), value(call.response_bytes)],
-    [t("流事件"), value(call.stream_event_count)],
-    [t("会话"), call.conversation_id],
-    [t("调用 ID"), call.call_id],
-  ];
-  return <div className={styles.expandedDetails}>
-    <div className={styles.expandedGrid}>{values.map(([label, content]) => <div key={label}><span>{label}</span><code>{content}</code></div>)}</div>
-    <button type="button" className={styles.detailsButton} onClick={() => onDetails(call)}>{t("打开完整详情")}</button>
-  </div>;
+function StatusIcon({ kind }: { kind: NormalizedCallStatus }) {
+  if (kind === "completed") return <CheckCircle2 className="h-3 w-3 shrink-0" />;
+  if (kind === "failed") return <XCircle className="h-3 w-3 shrink-0" />;
+  if (kind === "running") return <Loader2 className="h-3 w-3 shrink-0 animate-spin" />;
+  if (kind === "cancelled") return <Ban className="h-3 w-3 shrink-0" />;
+  return <HelpCircle className="h-3 w-3 shrink-0" />;
+}
+
+function firstLatencyLabel(call: LlmCall): { tag: string; value: number } | null {
+  if (call.ttft_ms != null) return { tag: "TTFT", value: call.ttft_ms };
+  if (call.ttfr_ms != null) return { tag: "TTFR", value: call.ttfr_ms };
+  if (call.ttfb_ms != null) return { tag: "TTFB", value: call.ttfb_ms };
+  return null;
+}
+
+export function CallTable({
+  calls,
+  pricing,
+  selectedCallId = null,
+  page,
+  pageSize = 25,
+  onPageChange,
+  onSelectCall,
+  onOpenWindow,
+  hasActiveFilters = false,
+  onResetFilters,
+}: CallTableProps) {
+  const pageCount = Math.max(1, Math.ceil(calls.length / pageSize));
+  const safePage = Math.min(Math.max(1, page), pageCount);
+
+  const pagedCalls = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return calls.slice(start, start + pageSize);
+  }, [calls, pageSize, safePage]);
+
+  const columns = useMemo<DataTableColumn<LlmCall>[]>(
+    () => [
+      {
+        key: "created_at",
+        title: t("时间"),
+        width: "148px",
+        render: (call) => (
+          <Tooltip
+            content={
+              <div className="space-y-1 font-mono text-[11px]">
+                <div>{formatFullTime(call.created_at_ms)}</div>
+                <div className="text-secondary">Call ID: {call.call_id}</div>
+              </div>
+            }
+          >
+            <div className="min-w-0 tabular-nums">
+              <div className="text-xs font-medium text-primary">
+                {formatCompactTime(call.created_at_ms)}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[11px] text-subtle">
+                #{call.provider_call_index} {shortenId(call.call_id, 6, 4)}
+              </div>
+            </div>
+          </Tooltip>
+        ),
+      },
+      {
+        key: "model",
+        title: t("模型与路由"),
+        render: (call) => (
+          <div className="min-w-[200px] max-w-[340px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="truncate font-medium text-primary" title={call.display_name}>
+                {call.display_name}
+              </span>
+              {call.fast && (
+                <Badge variant="warning" size="sm" className="shrink-0">
+                  <Zap className="h-2.5 w-2.5" />
+                  <span>Fast</span>
+                </Badge>
+              )}
+              {call.reasoning_effort && (
+                <Badge variant="outline" size="sm" className="shrink-0">
+                  {call.reasoning_effort}
+                </Badge>
+              )}
+            </div>
+            <div className="mt-1 flex items-center gap-1.5 min-w-0">
+              <Badge
+                variant={call.route === "cursor_official" ? "warning" : "accent"}
+                size="sm"
+                className="shrink-0"
+              >
+                {formatRouteLabel(call.route)}
+              </Badge>
+              <Badge variant="neutral" size="sm" className="shrink-0">
+                {formatProtocolLabel(call.request_type)}
+              </Badge>
+              <span
+                className="truncate font-mono text-[11px] text-subtle"
+                title={call.model_id}
+              >
+                {call.model_id}
+              </span>
+            </div>
+          </div>
+        ),
+      },
+      {
+        key: "status",
+        title: t("状态"),
+        width: "168px",
+        render: (call) => {
+          const statusMeta = getCallStatusMeta(call.status);
+          const hasError = Boolean(call.error_kind || call.error_message);
+          const errorSummary = call.error_kind ?? call.error_message;
+          const badgeGroup = (
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant={statusMeta.variant} size="sm">
+                  <StatusIcon kind={statusMeta.kind} />
+                  <span>{statusMeta.label}</span>
+                </Badge>
+                {call.http_status != null && (
+                  <Badge variant={getHttpStatusVariant(call.http_status)} size="sm">
+                    {call.http_status}
+                  </Badge>
+                )}
+              </div>
+              {hasError && errorSummary ? (
+                <div className="mt-1 truncate text-[11px] text-danger">
+                  {errorSummary}
+                </div>
+              ) : call.finish_reason ? (
+                <div className="mt-1 truncate font-mono text-[11px] text-subtle">
+                  {call.finish_reason}
+                </div>
+              ) : null}
+            </div>
+          );
+
+          if (!hasError) return badgeGroup;
+
+          return (
+            <Tooltip
+              content={
+                <div className="max-w-xs space-y-1 text-[11px]">
+                  <div className="font-semibold text-danger">
+                    {call.error_kind ?? t("调用失败")}
+                    {call.http_status != null ? ` (HTTP ${call.http_status})` : ""}
+                  </div>
+                  {call.error_message && (
+                    <div className="max-h-32 overflow-hidden whitespace-pre-wrap break-all font-mono text-primary">
+                      {call.error_message.slice(0, 320)}
+                      {call.error_message.length > 320 ? "..." : ""}
+                    </div>
+                  )}
+                </div>
+              }
+            >
+              {badgeGroup}
+            </Tooltip>
+          );
+        },
+      },
+      {
+        key: "latency",
+        title: t("延迟"),
+        align: "right",
+        width: "136px",
+        render: (call) => {
+          const firstLatency = firstLatencyLabel(call);
+          return (
+            <Tooltip
+              content={
+                <div className="space-y-0.5 font-mono text-[11px] tabular-nums">
+                  <div>{t("排队")}: {formatExactMs(call.queue_ms)}</div>
+                  <div>TTFB: {formatExactMs(call.ttfb_ms)}</div>
+                  <div>TTFR: {formatExactMs(call.ttfr_ms)}</div>
+                  <div>TTFT: {formatExactMs(call.ttft_ms)}</div>
+                  <div>{t("总耗时")}: {formatExactMs(call.duration_ms)}</div>
+                </div>
+              }
+            >
+              <div className="text-right tabular-nums">
+                <div className="font-medium text-primary">
+                  {formatDuration(call.duration_ms)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-subtle">
+                  {firstLatency
+                    ? `${firstLatency.tag} ${formatDuration(firstLatency.value)}`
+                    : "-"}
+                </div>
+              </div>
+            </Tooltip>
+          );
+        },
+      },
+      {
+        key: "usage",
+        title: t("Token 与费用"),
+        align: "right",
+        width: "184px",
+        render: (call) => {
+          const tokens = summarizeCallTokens(call, pricing);
+          if (!tokens.hasTokens) {
+            return (
+              <div className="text-right tabular-nums">
+                <div className="text-subtle">-</div>
+                <div className="mt-0.5 text-[11px] text-subtle">
+                  {t("消息 {messages} | 工具 {tools}", {
+                    messages: call.message_count,
+                    tools: call.tool_count,
+                  })}
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <Tooltip
+              content={
+                <div className="space-y-0.5 font-mono text-[11px] tabular-nums">
+                  <div>{t("总计")}: {formatInteger(tokens.totalTokens)}</div>
+                  <div>{t("输入")}: {formatInteger(tokens.promptTokens)}</div>
+                  <div>{t("输出")}: {formatInteger(tokens.outputTokens)}</div>
+                  {tokens.cacheRead > 0 && (
+                    <div>{t("缓存读取")}: {formatInteger(tokens.cacheRead)}</div>
+                  )}
+                  {tokens.cacheWrite > 0 && (
+                    <div>{t("缓存写入")}: {formatInteger(tokens.cacheWrite)}</div>
+                  )}
+                  {tokens.reasoningTokens > 0 && (
+                    <div>{t("思考 Token")}: {formatInteger(tokens.reasoningTokens)}</div>
+                  )}
+                  <div>{t("估算费用")}: {formatUsd(tokens.totalCost, true)}</div>
+                </div>
+              }
+            >
+              <div className="text-right tabular-nums">
+                <div className="flex items-center justify-end gap-1.5">
+                  <span className="font-medium text-primary">
+                    {formatCompactInteger(tokens.totalTokens)}
+                  </span>
+                  <span className="text-[11px] font-medium text-accent">
+                    {formatUsd(tokens.totalCost)}
+                  </span>
+                </div>
+                <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[11px] text-subtle">
+                  <span>
+                    {formatCompactInteger(tokens.promptTokens)} / {formatCompactInteger(tokens.outputTokens)}
+                  </span>
+                  {tokens.cacheHitRate != null && (
+                    <Badge variant="success" size="sm" className="px-1.5 py-0 text-[10px]">
+                      {t("缓存 {rate}", { rate: formatPercent(tokens.cacheHitRate) })}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+            </Tooltip>
+          );
+        },
+      },
+      {
+        key: "detailed",
+        title: t("记录"),
+        align: "center",
+        width: "80px",
+        render: (call) => (
+          <Tooltip
+            content={
+              call.detailed
+                ? t("已记录完整请求体与响应流")
+                : t("精简模式，仅记录指标与元数据")
+            }
+          >
+            <span className="inline-flex">
+              <Badge variant={call.detailed ? "accent" : "neutral"} size="sm">
+                {call.detailed && <FileText className="h-3 w-3" />}
+                <span>{call.detailed ? t("详细") : t("精简")}</span>
+              </Badge>
+            </span>
+          </Tooltip>
+        ),
+      },
+      {
+        key: "actions",
+        title: t("操作"),
+        align: "right",
+        width: "88px",
+        render: (call) => (
+          <div
+            className="flex items-center justify-end gap-1"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <Tooltip content={t("查看详情")}>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("查看详情")}
+                onClick={() => onSelectCall(call)}
+              >
+                <Eye className="h-3.5 w-3.5" />
+              </Button>
+            </Tooltip>
+            <Tooltip content={t("新窗口打开")}>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("新窗口打开")}
+                onClick={() => onOpenWindow(call)}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </Button>
+            </Tooltip>
+          </div>
+        ),
+      },
+    ],
+    [onOpenWindow, onSelectCall, pricing],
+  );
+
+  const emptyNode = hasActiveFilters ? (
+    <EmptyState
+      icon={<Activity className="h-5 w-5" />}
+      title={t("没有匹配的调用记录")}
+      description={t("可以调整搜索关键字或放宽模型、状态与路由筛选条件。")}
+      action={
+        onResetFilters ? (
+          <Button variant="default" size="sm" onClick={onResetFilters}>
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{t("重置筛选")}</span>
+          </Button>
+        ) : undefined
+      }
+      className="border-0 bg-transparent py-12"
+    />
+  ) : (
+    <EmptyState
+      icon={<Activity className="h-5 w-5" />}
+      title={t("暂无调用记录")}
+      description={t("发起模型请求后，调用耗时、Token 用量与响应流将实时展示在此处。")}
+      className="border-0 bg-transparent py-12"
+    />
+  );
+
+  return (
+    <Card className="overflow-hidden">
+      <DataTable
+        columns={columns}
+        rows={pagedCalls}
+        rowKey={(call) => call.call_id}
+        selectedRowKey={selectedCallId}
+        onRowClick={onSelectCall}
+        empty={emptyNode}
+        compact
+      />
+      {calls.length > 0 && (
+        <Pagination
+          page={safePage}
+          pageSize={pageSize}
+          total={calls.length}
+          onPageChange={onPageChange}
+        />
+      )}
+    </Card>
+  );
 }

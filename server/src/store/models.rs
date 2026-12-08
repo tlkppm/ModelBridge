@@ -1,44 +1,18 @@
 //! Persists model and provider configuration.
-use std::{collections::HashSet, str::FromStr};
-
-use sqlx::{Row, Sqlite, Transaction};
-
 use crate::{
-    model::{model_hash, normalize_model_input, ModelConfig, ModelConfigInput, ModelType},
-    Error, Result,
+    model::{ModelConfig, ModelConfigInput},
+    Result,
 };
 
 use super::{now_ms, Store};
 
-const MODEL_COLUMNS: &str = r#"
-    model_hash, sort_order, display_name, group_name, provider_id, model_type, base_url, use_full_url, api_key, tooltip_data,
-    model_id, reasoning_effort, openai_endpoint, openai_extra_params_enabled,
-    openai_extra_params_json, custom_headers_enabled, custom_headers_json,
-    anthropic_extra_params_enabled, anthropic_extra_params_json, context_window_tokens,
-    max_completion_tokens, anthropic_max_tokens, anthropic_thinking_effort,
-    thinking_budget_tokens, created_at_ms, updated_at_ms
-"#;
-
 impl Store {
     pub async fn models(&self) -> Result<Vec<ModelConfig>> {
-        let query =
-            format!("SELECT {MODEL_COLUMNS} FROM model_configs ORDER BY sort_order, display_name");
-        sqlx::query(&query)
-            .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .map(model_from_row)
-            .collect()
+        Ok(self.models.models().await)
     }
 
     pub async fn model(&self, hash: &str) -> Result<Option<ModelConfig>> {
-        let query = format!("SELECT {MODEL_COLUMNS} FROM model_configs WHERE model_hash = ?");
-        sqlx::query(&query)
-            .bind(hash)
-            .fetch_optional(&self.pool)
-            .await?
-            .map(model_from_row)
-            .transpose()
+        Ok(self.models.model(hash).await)
     }
 
     pub async fn create_model(&self, input: &ModelConfigInput) -> Result<ModelConfig> {
@@ -47,68 +21,14 @@ impl Store {
     }
 
     pub async fn create_models(&self, inputs: &[ModelConfigInput]) -> Result<Vec<ModelConfig>> {
-        if inputs.is_empty() {
-            return Err(Error::Config("at least one model is required".into()));
-        }
-        let mut normalized = Vec::with_capacity(inputs.len());
-        let mut hashes = HashSet::with_capacity(inputs.len());
-        for input in inputs {
-            if let Some(provider_id) = input.provider_id.as_deref() {
-                if self.provider_connection(provider_id).await?.is_none() {
-                    return Err(Error::RunNotFound(format!("provider {provider_id}")));
-                }
-            }
-            let input = normalize_model_input(input)?;
-            let hash = model_hash(&input)?;
-            if !hashes.insert(hash.clone()) {
-                return Err(Error::Config("model configurations must be unique".into()));
-            }
-            normalized.push((hash, input));
-        }
-        let now = now_ms();
-        let _write = self.writes.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        for (hash, input) in &normalized {
-            insert_model(&mut transaction, hash, input, now).await?;
-        }
-        transaction.commit().await?;
-
-        let mut saved = Vec::with_capacity(normalized.len());
-        for (hash, _) in normalized {
-            saved.push(self.model(&hash).await?.expect("inserted model must exist"));
-        }
-        Ok(saved)
+        self.models.create_models(inputs, now_ms()).await
     }
 
     pub(super) async fn create_models_if_missing(
         &self,
         inputs: &[ModelConfigInput],
     ) -> Result<usize> {
-        let mut normalized = Vec::with_capacity(inputs.len());
-        let mut hashes = HashSet::with_capacity(inputs.len());
-        for input in inputs {
-            if let Some(provider_id) = input.provider_id.as_deref() {
-                if self.provider_connection(provider_id).await?.is_none() {
-                    return Err(Error::RunNotFound(format!("provider {provider_id}")));
-                }
-            }
-            let input = normalize_model_input(input)?;
-            let hash = model_hash(&input)?;
-            if hashes.insert(hash.clone()) {
-                normalized.push((hash, input));
-            }
-        }
-        let now = now_ms();
-        let _write = self.writes.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        let mut inserted = 0;
-        for (hash, input) in &normalized {
-            inserted += usize::from(
-                insert_model_with_conflict(&mut transaction, hash, input, now, true).await?,
-            );
-        }
-        transaction.commit().await?;
-        Ok(inserted)
+        self.models.create_models_if_missing(inputs, now_ms()).await
     }
 
     pub async fn update_model(
@@ -116,256 +36,50 @@ impl Store {
         current_hash: &str,
         input: &ModelConfigInput,
     ) -> Result<ModelConfig> {
-        let current = self
-            .model(current_hash)
-            .await?
-            .ok_or_else(|| Error::RunNotFound(format!("model {current_hash}")))?;
-        if let Some(provider_id) = input.provider_id.as_deref() {
-            if self.provider_connection(provider_id).await?.is_none() {
-                return Err(Error::RunNotFound(format!("provider {provider_id}")));
-            }
-        }
-        let input = normalize_model_input(input)?;
-        let next_hash = model_hash(&input)?;
         let now = now_ms();
-        let _write = self.writes.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        if next_hash != current.model_hash {
+        let (updated, previous_hash) = self.models.update_model(current_hash, input, now).await?;
+        if updated.model_hash != previous_hash {
+            let _write = self.writes.lock().await;
+            let mut transaction = self.pool.begin().await?;
             sqlx::query("UPDATE llm_calls SET model_hash = NULL WHERE model_hash = ?")
-                .bind(&current.model_hash)
+                .bind(&previous_hash)
                 .execute(&mut *transaction)
                 .await?;
-        }
-        let result = sqlx::query(
-            r#"UPDATE model_configs SET
-                model_hash = ?, sort_order = ?, display_name = ?, group_name = ?, provider_id = ?, model_type = ?, base_url = ?,
-                use_full_url = ?, api_key = ?, tooltip_data = ?, model_id = ?, reasoning_effort = ?,
-                openai_endpoint = ?, openai_extra_params_enabled = ?, openai_extra_params_json = ?,
-                custom_headers_enabled = ?, custom_headers_json = ?,
-                anthropic_extra_params_enabled = ?, anthropic_extra_params_json = ?,
-                context_window_tokens = ?, max_completion_tokens = ?, anthropic_max_tokens = ?,
-                anthropic_thinking_effort = ?, thinking_budget_tokens = ?, updated_at_ms = ?
-            WHERE model_hash = ?"#,
-        )
-        .bind(&next_hash)
-        .bind(input.sort_order)
-        .bind(&input.display_name)
-        .bind(&input.group_name)
-        .bind(&input.provider_id)
-        .bind(input.model_type.as_str())
-        .bind(&input.base_url)
-        .bind(input.use_full_url)
-        .bind(&input.api_key)
-        .bind(&input.tooltip_data)
-        .bind(&input.model_id)
-        .bind(&input.reasoning_effort)
-        .bind(&input.openai_endpoint)
-        .bind(input.openai_extra_params_enabled)
-        .bind(serde_json::to_string(&input.openai_extra_params)?)
-        .bind(input.custom_headers_enabled)
-        .bind(serde_json::to_string(&input.custom_headers)?)
-        .bind(input.anthropic_extra_params_enabled)
-        .bind(serde_json::to_string(&input.anthropic_extra_params)?)
-        .bind(input.context_window_tokens.map(to_i64).transpose()?)
-        .bind(input.max_completion_tokens.map(to_i64).transpose()?)
-        .bind(input.anthropic_max_tokens.map(to_i64).transpose()?)
-        .bind(&input.anthropic_thinking_effort)
-        .bind(input.thinking_budget_tokens.map(to_i64).transpose()?)
-        .bind(now)
-        .bind(current_hash)
-        .execute(&mut *transaction)
-        .await?;
-        if result.rows_affected() != 1 {
-            return Err(Error::RunNotFound(format!("model {current_hash}")));
-        }
-        if next_hash != current.model_hash {
             sqlx::query(
                 "UPDATE service_settings SET value_json = json_set(value_json, '$.connection_model_hash', ?), updated_at_ms = ? WHERE setting_key = 'image_generation' AND json_extract(value_json, '$.connection_model_hash') = ?",
             )
-            .bind(&next_hash)
+            .bind(&updated.model_hash)
             .bind(now)
-            .bind(&current.model_hash)
+            .bind(&previous_hash)
             .execute(&mut *transaction)
             .await?;
+            transaction.commit().await?;
         }
-        transaction.commit().await?;
-        Ok(self
-            .model(&next_hash)
-            .await?
-            .expect("updated model must exist"))
+        Ok(updated)
     }
 
     pub async fn delete_model(&self, hash: &str) -> Result<()> {
+        self.models.delete_model(hash).await?;
         let _write = self.writes.lock().await;
-        let mut transaction = self.pool.begin().await?;
         sqlx::query("UPDATE llm_calls SET model_hash = NULL WHERE model_hash = ?")
             .bind(hash)
-            .execute(&mut *transaction)
+            .execute(&self.pool)
             .await?;
-        let result = sqlx::query("DELETE FROM model_configs WHERE model_hash = ?")
-            .bind(hash)
-            .execute(&mut *transaction)
-            .await?;
-        if result.rows_affected() != 1 {
-            return Err(Error::RunNotFound(format!("model {hash}")));
-        }
-        transaction.commit().await?;
         Ok(())
     }
 
     pub async fn reorder_models(&self, model_hashes: &[String]) -> Result<Vec<ModelConfig>> {
-        let current = self.models().await?;
-        let current_hashes = current
-            .iter()
-            .map(|model| model.model_hash.as_str())
-            .collect::<HashSet<_>>();
-        let requested_hashes = model_hashes
-            .iter()
-            .map(String::as_str)
-            .collect::<HashSet<_>>();
-        if model_hashes.len() != current.len()
-            || requested_hashes.len() != current.len()
-            || requested_hashes != current_hashes
-        {
-            return Err(Error::Config(
-                "model configuration changed; refresh and try sorting again".into(),
-            ));
-        }
-
-        let now = now_ms();
-        let _write = self.writes.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        for (index, hash) in model_hashes.iter().enumerate() {
-            sqlx::query(
-                "UPDATE model_configs SET sort_order = ?, updated_at_ms = ? WHERE model_hash = ?",
-            )
-            .bind(i64::try_from(index + 1).expect("model order fits in i64"))
-            .bind(now)
-            .bind(hash)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        transaction.commit().await?;
-        self.models().await
+        self.models.reorder_models(model_hashes, now_ms()).await
     }
-}
-
-async fn insert_model(
-    transaction: &mut Transaction<'_, Sqlite>,
-    hash: &str,
-    input: &ModelConfigInput,
-    now: i64,
-) -> Result<()> {
-    insert_model_with_conflict(transaction, hash, input, now, false).await?;
-    Ok(())
-}
-
-async fn insert_model_with_conflict(
-    transaction: &mut Transaction<'_, Sqlite>,
-    hash: &str,
-    input: &ModelConfigInput,
-    now: i64,
-    ignore_existing: bool,
-) -> Result<bool> {
-    let mut statement = String::from(
-        r#"INSERT INTO model_configs(
-            model_hash, sort_order, display_name, group_name, provider_id, model_type, base_url, use_full_url, api_key, tooltip_data,
-            model_id, reasoning_effort, openai_endpoint, openai_extra_params_enabled,
-            openai_extra_params_json, custom_headers_enabled, custom_headers_json,
-            anthropic_extra_params_enabled, anthropic_extra_params_json, context_window_tokens,
-            max_completion_tokens, anthropic_max_tokens, anthropic_thinking_effort,
-            thinking_budget_tokens, created_at_ms, updated_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
-    );
-    if ignore_existing {
-        statement.push_str(" ON CONFLICT(model_hash) DO NOTHING");
-    }
-    let result = sqlx::query(&statement)
-        .bind(hash)
-        .bind(input.sort_order)
-        .bind(&input.display_name)
-        .bind(&input.group_name)
-        .bind(&input.provider_id)
-        .bind(input.model_type.as_str())
-        .bind(&input.base_url)
-        .bind(input.use_full_url)
-        .bind(&input.api_key)
-        .bind(&input.tooltip_data)
-        .bind(&input.model_id)
-        .bind(&input.reasoning_effort)
-        .bind(&input.openai_endpoint)
-        .bind(input.openai_extra_params_enabled)
-        .bind(serde_json::to_string(&input.openai_extra_params)?)
-        .bind(input.custom_headers_enabled)
-        .bind(serde_json::to_string(&input.custom_headers)?)
-        .bind(input.anthropic_extra_params_enabled)
-        .bind(serde_json::to_string(&input.anthropic_extra_params)?)
-        .bind(input.context_window_tokens.map(to_i64).transpose()?)
-        .bind(input.max_completion_tokens.map(to_i64).transpose()?)
-        .bind(input.anthropic_max_tokens.map(to_i64).transpose()?)
-        .bind(&input.anthropic_thinking_effort)
-        .bind(input.thinking_budget_tokens.map(to_i64).transpose()?)
-        .bind(now)
-        .bind(now)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(result.rows_affected() == 1)
-}
-
-fn model_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ModelConfig> {
-    Ok(ModelConfig {
-        model_hash: row.try_get("model_hash")?,
-        sort_order: row.try_get("sort_order")?,
-        display_name: row.try_get("display_name")?,
-        group_name: row.try_get("group_name")?,
-        provider_id: row.try_get("provider_id")?,
-        model_type: ModelType::from_str(row.try_get("model_type")?)?,
-        base_url: row.try_get("base_url")?,
-        use_full_url: row.try_get("use_full_url")?,
-        api_key: row.try_get("api_key")?,
-        tooltip_data: row.try_get("tooltip_data")?,
-        model_id: row.try_get("model_id")?,
-        reasoning_effort: row.try_get("reasoning_effort")?,
-        openai_endpoint: row.try_get("openai_endpoint")?,
-        openai_extra_params_enabled: row.try_get("openai_extra_params_enabled")?,
-        openai_extra_params: serde_json::from_str(
-            row.try_get::<String, _>("openai_extra_params_json")?
-                .as_str(),
-        )?,
-        custom_headers_enabled: row.try_get("custom_headers_enabled")?,
-        custom_headers: serde_json::from_str(
-            row.try_get::<String, _>("custom_headers_json")?.as_str(),
-        )?,
-        anthropic_extra_params_enabled: row.try_get("anthropic_extra_params_enabled")?,
-        anthropic_extra_params: serde_json::from_str(
-            row.try_get::<String, _>("anthropic_extra_params_json")?
-                .as_str(),
-        )?,
-        context_window_tokens: optional_u64(&row, "context_window_tokens")?,
-        max_completion_tokens: optional_u64(&row, "max_completion_tokens")?,
-        anthropic_max_tokens: optional_u64(&row, "anthropic_max_tokens")?,
-        anthropic_thinking_effort: row.try_get("anthropic_thinking_effort")?,
-        thinking_budget_tokens: optional_u64(&row, "thinking_budget_tokens")?,
-        created_at_ms: row.try_get("created_at_ms")?,
-        updated_at_ms: row.try_get("updated_at_ms")?,
-    })
-}
-
-fn optional_u64(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<Option<u64>> {
-    row.try_get::<Option<i64>, _>(column)?
-        .map(|value| {
-            u64::try_from(value).map_err(|_| Error::Config(format!("{column} cannot be negative")))
-        })
-        .transpose()
-}
-
-fn to_i64(value: u64) -> Result<i64> {
-    i64::try_from(value).map_err(|_| Error::Config("token value is too large".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        model::ModelType,
+        store::{ProviderConnectionInput, Store},
+    };
 
     fn model_input(group_name: Option<&str>) -> ModelConfigInput {
         ModelConfigInput {
@@ -426,5 +140,143 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.model_hash, created.model_hash);
         assert_eq!(cleared.group_name, None);
+    }
+
+    #[tokio::test]
+    async fn model_configs_migrate_from_sqlite_to_standalone_file_and_survive_database_reset() {
+        let directory = tempfile::tempdir().unwrap();
+        let db_path = directory.path().join("cursor-byok.db");
+        let models_path = directory.path().join("models.json");
+        let url = format!("sqlite://{}", db_path.display());
+
+        let initial = Store::connect(&url).await.unwrap();
+        std::fs::remove_file(&models_path).unwrap();
+        sqlx::query(
+            "INSERT INTO provider_connections(
+                provider_id, name, model_type, base_url, use_full_url, api_key,
+                custom_headers_enabled, custom_headers_json, created_at_ms, updated_at_ms
+             ) VALUES ('provider:legacy-1', 'Legacy Provider', 'openai', 'https://example.com', 0, 'legacy-key', 0, '{}', 100, 100)",
+        )
+        .execute(initial.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO model_configs(
+                model_hash, sort_order, display_name, group_name, provider_id, model_type, base_url,
+                use_full_url, api_key, tooltip_data, model_id, reasoning_effort, openai_endpoint,
+                openai_extra_params_enabled, openai_extra_params_json, custom_headers_enabled,
+                custom_headers_json, anthropic_extra_params_enabled, anthropic_extra_params_json,
+                context_window_tokens, max_completion_tokens, anthropic_max_tokens,
+                anthropic_thinking_effort, thinking_budget_tokens, created_at_ms, updated_at_ms
+             ) VALUES (
+                'hash0001', 1, 'Legacy Model', 'Legacy Group', 'provider:legacy-1', 'openai',
+                'https://example.com', 0, 'legacy-key', 'Legacy Model', 'gpt-test', NULL,
+                '/chat/completions', 0, '{}', 0, '{}', 0, '{}', NULL, NULL, NULL, NULL, NULL, 100, 100
+             )",
+        )
+        .execute(initial.pool())
+        .await
+        .unwrap();
+        initial.pool().close().await;
+
+        let migrated = Store::connect(&url).await.unwrap();
+        assert!(models_path.exists());
+        assert_eq!(migrated.models_config_path(), Some(models_path.as_path()));
+
+        let providers = migrated.provider_connections().await.unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].provider_id, "provider:legacy-1");
+        assert_eq!(providers[0].model_count, 1);
+
+        let models = migrated.models().await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].model_hash, "hash0001");
+        assert_eq!(models[0].display_name, "Legacy Model");
+
+        let sqlite_model_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_configs")
+            .fetch_one(migrated.pool())
+            .await
+            .unwrap();
+        let sqlite_provider_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM provider_connections")
+                .fetch_one(migrated.pool())
+                .await
+                .unwrap();
+        assert_eq!(sqlite_model_rows, 0);
+        assert_eq!(sqlite_provider_rows, 0);
+        migrated.pool().close().await;
+
+        for suffix in ["", "-wal", "-shm"] {
+            let mut target = db_path.as_os_str().to_os_string();
+            target.push(suffix);
+            let _ = std::fs::remove_file(target);
+        }
+
+        let reopened = Store::connect(&url).await.unwrap();
+        assert_eq!(reopened.provider_connections().await.unwrap().len(), 1);
+        let reopened_models = reopened.models().await.unwrap();
+        assert_eq!(reopened_models.len(), 1);
+        assert_eq!(reopened_models[0].model_hash, "hash0001");
+    }
+
+    #[tokio::test]
+    async fn provider_updates_propagate_to_linked_models_and_delete_is_guarded() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", directory.path().join("test.db").display());
+        let store = Store::connect(&url).await.unwrap();
+
+        let provider = store
+            .create_provider_connection(&ProviderConnectionInput {
+                name: "Primary".into(),
+                model_type: ModelType::OpenAi,
+                base_url: "https://api.example.com".into(),
+                use_full_url: false,
+                api_key: "key-one".into(),
+                custom_headers_enabled: false,
+                custom_headers: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+
+        let mut input = model_input(Some("Primary"));
+        input.provider_id = Some(provider.provider_id.clone());
+        input.base_url = provider.base_url.clone();
+        input.use_full_url = false;
+        input.api_key = provider.api_key.clone();
+        let created = store.create_model(&input).await.unwrap();
+
+        assert!(store
+            .delete_provider_connection(&provider.provider_id)
+            .await
+            .is_err());
+
+        let updated_provider = store
+            .update_provider_connection(
+                &provider.provider_id,
+                &ProviderConnectionInput {
+                    name: "Primary Renamed".into(),
+                    model_type: ModelType::OpenAi,
+                    base_url: "https://api2.example.com".into(),
+                    use_full_url: false,
+                    api_key: "key-two".into(),
+                    custom_headers_enabled: true,
+                    custom_headers: serde_json::json!({"x-env": "prod"}),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated_provider.model_count, 1);
+
+        let linked_model = store.model(&created.model_hash).await.unwrap().unwrap();
+        assert_eq!(linked_model.base_url, "https://api2.example.com");
+        assert_eq!(linked_model.api_key, "key-two");
+        assert!(linked_model.custom_headers_enabled);
+
+        store.delete_model(&created.model_hash).await.unwrap();
+        store
+            .delete_provider_connection(&provider.provider_id)
+            .await
+            .unwrap();
+        assert!(store.provider_connections().await.unwrap().is_empty());
     }
 }

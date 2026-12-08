@@ -218,18 +218,31 @@ impl Store {
             return Ok(());
         }
         let response_bytes = chunks.iter().map(|chunk| chunk.data.len()).sum::<usize>();
+        let mut coalesced: Vec<(&str, Vec<u8>, usize)> = Vec::new();
+        for chunk in chunks {
+            if let Some(last) = coalesced.last_mut() {
+                if last.0 == chunk.source {
+                    last.1.extend_from_slice(&chunk.data);
+                    last.2 += 1;
+                    continue;
+                }
+            }
+            coalesced.push((chunk.source.as_str(), chunk.data.clone(), 1));
+        }
         let _write = self.writes.lock().await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for chunk in chunks {
-            let metadata_json =
-                serde_json::to_string(&serde_json::json!({"byte_count": chunk.data.len()}))?;
-            let blob_id = BlobId::digest(&chunk.data);
-            Self::put_blob_tx(&mut tx, &blob_id, &chunk.data, &[]).await?;
+        for (source, data, chunk_count) in coalesced {
+            let metadata_json = serde_json::to_string(&serde_json::json!({
+                "byte_count": data.len(),
+                "chunk_count": chunk_count,
+            }))?;
+            let blob_id = BlobId::digest(&data);
+            Self::put_blob_tx(&mut tx, &blob_id, &data, &[]).await?;
             Self::link_cursor_trace_artifact_tx(
                 &mut tx,
                 request_id,
                 "run_sse_chunk",
-                &chunk.source,
+                source,
                 &blob_id,
                 &metadata_json,
             )
@@ -269,6 +282,8 @@ impl Store {
         .bind(request_id)
         .execute(&self.pool)
         .await?;
+        drop(_write);
+        self.maybe_schedule_observability_prune();
         Ok(())
     }
 

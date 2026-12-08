@@ -1,266 +1,287 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { init, Rect, type ElementEvent } from "zrender";
-import type { Locale } from "../../../i18n/runtime";
+import type { EChartsCoreOption } from "echarts/core";
+import { useMemo } from "react";
+import { CalendarDays } from "lucide-react";
+import { SectionCard } from "../../../components/ui";
 import { useI18n } from "../../../i18n/store";
-import { useTooltip, type TooltipAnchor } from "../../../shared/ui/Tooltip";
-import styles from "./ContributionCalendarChart.module.scss";
+import { cn } from "../../../shared/lib/cn";
+import { formatCompactInteger } from "../../../shared/utils/numberFormat";
+import { EChart, useChartTheme } from "./EChart";
 
 export type ContributionDay = {
   date: string;
   tokens: number;
 };
 
-type ContributionCalendarChartProps = {
+export type CalendarYearOption = "rolling" | number;
+
+export interface ContributionCalendarChartProps {
   data: ContributionDay[];
+  selectedYear: CalendarYearOption;
+  availableYears: number[];
+  onYearChange: (year: CalendarYearOption) => void;
+  loading?: boolean;
+}
+
+type HeatmapTooltipParam = {
+  value?: [string, number, number];
 };
 
-type CalendarCell = ContributionDay & {
-  column: number;
-  row: number;
-  level: number;
-};
-
-type CellExtra = CalendarCell & {
-  kind: "calendar-cell";
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
-
-type AxisLabel = {
-  key: string;
-  text: string;
-  left: number;
-};
-
-const levelColors = [
-  "rgba(139, 148, 158, 0.20)",
-  "#9be9a8",
-  "#40c463",
-  "#30a14e",
-  "#216e39",
-];
-const DAY_IN_MS = 24 * 60 * 60 * 1000;
-const CALENDAR_CONFIG = {
-  cellAspectRatio: 0.9,
-  cellGap: 3,
-  resizeTransitionMs: 180,
-  rowCount: 7,
-  axisLabelGap: 8,
-  axisLabelWidth: 28,
-} as const;
-function parseDate(date: string) {
-  return new Date(`${date}T00:00:00Z`);
+function computeLevelThresholds(values: number[]): [number, number, number] | null {
+  const nonZero = values.filter((value) => value > 0).sort((left, right) => left - right);
+  if (nonZero.length < 4) return null;
+  const first = nonZero[0];
+  const last = nonZero[nonZero.length - 1];
+  if (first === last) return null;
+  const at = (ratio: number) => nonZero[Math.min(nonZero.length - 1, Math.floor(nonZero.length * ratio))];
+  return [at(0.25), at(0.5), at(0.75)];
 }
 
-function mondayIndex(date: Date) {
-  return (date.getUTCDay() + 6) % 7;
+function resolveLevel(
+  tokens: number,
+  maximum: number,
+  thresholds: [number, number, number] | null,
+): number {
+  if (tokens <= 0) return 0;
+  if (thresholds) {
+    if (tokens <= thresholds[0]) return 1;
+    if (tokens <= thresholds[1]) return 2;
+    if (tokens <= thresholds[2]) return 3;
+    return 4;
+  }
+  return Math.max(1, Math.min(4, Math.ceil((tokens / Math.max(1, maximum)) * 4)));
 }
 
-function cellOffset(index: number, cellSize: number) {
-  return index * (cellSize + CALENDAR_CONFIG.cellGap);
-}
-
-function isCellExtra(value: unknown): value is CellExtra {
-  return typeof value === "object" && value !== null && (value as CellExtra).kind === "calendar-cell";
-}
-
-function buildCalendarLayout(data: ContributionDay[], locale: Locale) {
-  if (data.length === 0) return null;
-
-  const monthFormatter = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
-  const maximum = Math.max(1, ...data.map(({ tokens }) => tokens));
-  const firstDate = parseDate(data[0].date);
-  const calendarStart = new Date(firstDate.getTime() - mondayIndex(firstDate) * DAY_IN_MS);
-  const cells: CalendarCell[] = data.map((day) => {
-    const date = parseDate(day.date);
-    const daysFromStart = Math.round((date.getTime() - calendarStart.getTime()) / DAY_IN_MS);
-    const level = day.tokens === 0 ? 0 : Math.max(1, Math.ceil((day.tokens / maximum) * 4));
-    return { ...day, column: Math.floor(daysFromStart / 7), row: mondayIndex(date), level };
-  });
-  const columnCount = cells.at(-1)!.column + 1;
-  const monthTicks = cells.reduce<Array<{ key: string; text: string; column: number }>>((ticks, cell) => {
-    const date = parseDate(cell.date);
-    const key = `${date.getUTCFullYear()}-${date.getUTCMonth()}`;
-    if (ticks.at(-1)?.key !== key) ticks.push({ key, text: monthFormatter.format(date), column: cell.column });
-    return ticks;
-  }, []);
-  return { cells, columnCount, monthTicks };
-}
-
-export function ContributionCalendarChart({ data }: ContributionCalendarChartProps) {
+export function ContributionCalendarChart({
+  data,
+  selectedYear,
+  availableYears,
+  onYearChange,
+  loading = false,
+}: ContributionCalendarChartProps) {
   const { locale } = useI18n();
-  const scrollerRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLDivElement>(null);
-  const layoutRef = useRef<ReturnType<typeof buildCalendarLayout>>(null);
-  const scheduleDrawRef = useRef<() => void>(() => undefined);
-  const { show: showTooltip, hide: hideTooltip } = useTooltip();
-  const [axisLabels, setAxisLabels] = useState<AxisLabel[]>([]);
-  const layout = useMemo(() => buildCalendarLayout(data, locale), [data, locale]);
+  const theme = useChartTheme();
   const tokenFormatter = useMemo(() => new Intl.NumberFormat(locale), [locale]);
-  layoutRef.current = layout;
 
-  useLayoutEffect(() => {
-    const scroller = scrollerRef.current;
-    const node = canvasRef.current;
-    if (!scroller || !node) return;
+  const monthNames = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+    return Array.from({ length: 12 }, (_, month) =>
+      formatter.format(new Date(Date.UTC(2024, month, 1))),
+    );
+  }, [locale]);
 
-    const chart = init(node, {
-      renderer: "canvas",
-      width: 1,
-      height: 1,
-      useDirtyRect: true,
-    });
+  const dayNames = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(locale, { weekday: "narrow", timeZone: "UTC" });
+    return Array.from({ length: 7 }, (_, day) =>
+      formatter.format(new Date(Date.UTC(2024, 0, 7 + day))),
+    );
+  }, [locale]);
 
-    const handleMouseOver = (event: ElementEvent) => {
-      const extra = event.target?.extra;
-      if (!isCellExtra(extra)) return;
-      const anchor: TooltipAnchor = {
-        contextElement: node,
-        getBoundingClientRect: () => {
-          const bounds = node.getBoundingClientRect();
-          return new DOMRect(bounds.left + extra.x, bounds.top + extra.y, extra.width, extra.height);
+  const stats = useMemo(() => {
+    let activeDays = 0;
+    let totalTokens = 0;
+    let peakTokens = 0;
+    for (const day of data) {
+      if (day.tokens > 0) {
+        activeDays += 1;
+        totalTokens += day.tokens;
+        if (day.tokens > peakTokens) peakTokens = day.tokens;
+      }
+    }
+    return { activeDays, totalTokens, peakTokens };
+  }, [data]);
+
+  const heatmapPoints = useMemo(() => {
+    const thresholds = computeLevelThresholds(data.map((day) => day.tokens));
+    return data.map((day) => [
+      day.date,
+      day.tokens,
+      resolveLevel(day.tokens, stats.peakTokens, thresholds),
+    ] as [string, number, number]);
+  }, [data, stats.peakTokens]);
+
+  const calendarRange = useMemo<[string, string] | null>(() => {
+    if (data.length === 0) return null;
+    return [data[0].date, data[data.length - 1].date];
+  }, [data]);
+
+  const option = useMemo<EChartsCoreOption>(() => {
+    if (!calendarRange) return {};
+    return {
+      animationDuration: 280,
+      tooltip: {
+        trigger: "item",
+        confine: true,
+        backgroundColor: theme.elevated,
+        borderColor: theme.borderDefault,
+        borderWidth: 1,
+        padding: [8, 11],
+        textStyle: {
+          color: theme.textPrimary,
+          fontFamily: theme.fontUi,
+          fontSize: 12,
         },
-      };
-      showTooltip(anchor, undefined, <div className={styles.tooltipContent}>
-        <strong>{extra.date}</strong>
-        <span>{t("Token 用量：{tokens}", { tokens: tokenFormatter.format(extra.tokens) })}</span>
-      </div>);
-    };
-    const handleMouseOut = (event: ElementEvent) => {
-      if (isCellExtra(event.target?.extra)) hideTooltip();
-    };
-
-    chart.on("mouseover", handleMouseOver);
-    chart.on("mouseout", handleMouseOut);
-
-    const cellRects = new Map<string, Rect>();
-    let drawFrame = 0;
-    let lastAvailableWidth = -1;
-    let lastCanvasHeight = -1;
-    let lastLayout: typeof layout = null;
-    const draw = () => {
-      const currentLayout = layoutRef.current;
-      if (!currentLayout) return;
-      const availableWidth = Math.floor(scroller.getBoundingClientRect().width);
-      if (availableWidth <= 0 || (availableWidth === lastAvailableWidth && currentLayout === lastLayout)) return;
-      const gapsWidth = (currentLayout.columnCount - 1) * CALENDAR_CONFIG.cellGap;
-      const cellWidth = Math.max(0, (availableWidth - gapsWidth) / currentLayout.columnCount);
-      const cellHeight = cellWidth / CALENDAR_CONFIG.cellAspectRatio;
-      const width = availableWidth;
-      const height = CALENDAR_CONFIG.rowCount * cellHeight
-        + (CALENDAR_CONFIG.rowCount - 1) * CALENDAR_CONFIG.cellGap;
-
-      let lastLabelEnd = -Infinity;
-      const nextAxisLabels = currentLayout.monthTicks.flatMap((tick) => {
-        const left = Math.min(
-          cellOffset(tick.column, cellWidth),
-          availableWidth - CALENDAR_CONFIG.axisLabelWidth,
-        );
-        if (left < lastLabelEnd + CALENDAR_CONFIG.axisLabelGap) return [];
-        lastLabelEnd = left + CALENDAR_CONFIG.axisLabelWidth;
-        return [{ ...tick, left }];
-      });
-      setAxisLabels(nextAxisLabels);
-
-      if (availableWidth !== lastAvailableWidth || height !== lastCanvasHeight) {
-        node.style.width = "100%";
-        node.style.height = `${height}px`;
-        chart.resize({ width, height });
-        lastAvailableWidth = availableWidth;
-        lastCanvasHeight = height;
-      }
-      lastLayout = currentLayout;
-
-      const currentDates = new Set(currentLayout.cells.map((cell) => cell.date));
-      for (const [date, rect] of cellRects) {
-        if (currentDates.has(date)) continue;
-        chart.remove(rect);
-        cellRects.delete(date);
-      }
-
-      for (const cell of currentLayout.cells) {
-        const x = cellOffset(cell.column, cellWidth);
-        const y = cellOffset(cell.row, cellHeight);
-        const shape = {
-          x,
-          y,
-          width: cellWidth,
-          height: cellHeight,
-          r: Math.min(3, Math.min(cellWidth, cellHeight) / 4),
-        };
-        const extra = {
-          ...cell,
-          kind: "calendar-cell" as const,
-          x,
-          y,
-          width: cellWidth,
-          height: cellHeight,
-        } satisfies CellExtra;
-        const current = cellRects.get(cell.date);
-
-        if (current) {
-          current.extra = extra;
-          current.stopAnimation();
-          current.animateTo(
-            { shape, style: { fill: levelColors[cell.level] } },
-            { duration: CALENDAR_CONFIG.resizeTransitionMs, easing: "cubicOut" },
-          );
-          continue;
-        }
-
-        const rect = new Rect({
-          shape,
-          style: {
-            fill: levelColors[cell.level],
-            stroke: "rgba(139, 148, 158, 0.10)",
-            lineWidth: 1,
+        extraCssText: `border-radius: 10px; box-shadow: ${theme.shadowMd}; line-height: 1.5;`,
+        formatter: (params: unknown) => {
+          const value = (params as HeatmapTooltipParam)?.value;
+          if (!value) return "";
+          const [date, tokens] = value;
+          return [
+            `<div style="font-weight:600;color:${theme.textPrimary};font-variant-numeric:tabular-nums">${date}</div>`,
+            `<div style="color:${theme.textSecondary};font-variant-numeric:tabular-nums">${t("Token 用量：{tokens}", { tokens: tokenFormatter.format(tokens) })}</div>`,
+          ].join("");
+        },
+      },
+      visualMap: {
+        type: "piecewise",
+        show: false,
+        dimension: 2,
+        pieces: theme.heatmapLevels.map((color, level) => ({ value: level, color })),
+      },
+      calendar: {
+        range: calendarRange,
+        cellSize: ["auto", 13],
+        left: 34,
+        right: 8,
+        top: 24,
+        bottom: 6,
+        splitLine: { show: false },
+        itemStyle: {
+          color: "transparent",
+          borderWidth: 0,
+        },
+        yearLabel: { show: false },
+        monthLabel: {
+          nameMap: monthNames,
+          color: theme.textMuted,
+          fontSize: 11,
+          fontFamily: theme.fontUi,
+          margin: 8,
+        },
+        dayLabel: {
+          firstDay: 1,
+          nameMap: dayNames,
+          color: theme.textMuted,
+          fontSize: 10,
+          fontFamily: theme.fontUi,
+          margin: 8,
+        },
+      },
+      series: [
+        {
+          type: "heatmap",
+          coordinateSystem: "calendar",
+          data: heatmapPoints,
+          itemStyle: {
+            borderRadius: 3,
+            borderColor: theme.surface,
+            borderWidth: 2.5,
           },
-          cursor: "default",
-          extra,
-        });
-        cellRects.set(cell.date, rect);
-        chart.add(rect);
-      }
-      hideTooltip();
+          emphasis: {
+            itemStyle: {
+              borderColor: theme.accent,
+              borderWidth: 1.5,
+            },
+          },
+        },
+      ],
     };
-    const scheduleDraw = () => {
-      window.cancelAnimationFrame(drawFrame);
-      drawFrame = window.requestAnimationFrame(draw);
-    };
-    scheduleDrawRef.current = scheduleDraw;
-    const observer = new ResizeObserver(scheduleDraw);
-    observer.observe(scroller);
-    scheduleDraw();
+  }, [calendarRange, dayNames, heatmapPoints, monthNames, theme, tokenFormatter]);
 
-    return () => {
-      observer.disconnect();
-      window.cancelAnimationFrame(drawFrame);
-      scheduleDrawRef.current = () => undefined;
-      chart.dispose();
-    };
-  }, [layout !== null]);
+  const title =
+    selectedYear === "rolling"
+      ? t("过去一年的 Token 用量")
+      : t("{year} 年活跃热力图", { year: String(selectedYear) });
 
-  useLayoutEffect(() => {
-    scheduleDrawRef.current();
-  }, [layout]);
-
-  if (!layout) return null;
+  const description =
+    stats.activeDays > 0
+      ? t("活跃 {days} 天，总计 {tokens} Token，单日峰值 {peak}", {
+          days: stats.activeDays,
+          tokens: formatCompactInteger(stats.totalTokens),
+          peak: formatCompactInteger(stats.peakTokens),
+        })
+      : t("暂无数据");
 
   return (
-    <section className={styles.root} aria-label={t("过去一年的 Token 用量")}>
-      <div ref={scrollerRef} className={styles.scroller}>
+    <SectionCard
+      title={title}
+      description={description}
+      icon={<CalendarDays className="h-4 w-4" />}
+      action={
         <div
-          ref={canvasRef}
-          className={styles.canvas}
-          role="img"
-          aria-label={t("过去一年的 Token 用量日历")}
-        />
-        <div className={styles.axis} aria-hidden="true">
-          {axisLabels.map((label) => <span key={label.key} style={{ left: label.left }}>{label.text}</span>)}
+          className="inline-flex items-center gap-0.5 rounded-lg border border-border-subtle bg-muted p-0.5"
+          role="group"
+          aria-label={t("选择年份")}
+        >
+          <button
+            type="button"
+            aria-pressed={selectedYear === "rolling"}
+            onClick={() => onYearChange("rolling")}
+            className={cn(
+              "rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+              selectedYear === "rolling"
+                ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
+                : "text-secondary hover:text-primary",
+            )}
+          >
+            {t("近一年")}
+          </button>
+          {availableYears.map((year) => (
+            <button
+              key={year}
+              type="button"
+              aria-pressed={selectedYear === year}
+              onClick={() => onYearChange(year)}
+              className={cn(
+                "rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                selectedYear === year
+                  ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
+                  : "text-secondary hover:text-primary",
+              )}
+            >
+              {year}
+            </button>
+          ))}
+        </div>
+      }
+      contentClassName="pt-4 pb-3.5"
+    >
+      <div
+        className={cn(
+          "h-[138px] w-full transition-opacity duration-150",
+          loading && "opacity-65",
+        )}
+        role="img"
+        aria-label={t("过去一年的 Token 用量日历")}
+      >
+        {calendarRange ? (
+          <EChart option={option} className="h-full w-full" />
+        ) : (
+          <div className="flex h-full items-center justify-center text-xs text-subtle">
+            {t("暂无数据")}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-subtle">
+        <span>
+          {selectedYear === "rolling"
+            ? t("过去一年的 Token 用量日历")
+            : t("{year} 年每日 Token 用量", { year: String(selectedYear) })}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <span>{t("少")}</span>
+          <div className="flex items-center gap-1" aria-hidden="true">
+            {theme.heatmapLevels.map((color, index) => (
+              <span
+                key={index}
+                className="h-2.5 w-2.5 rounded-[2.5px] border border-border-subtle"
+                style={{ backgroundColor: color }}
+              />
+            ))}
+          </div>
+          <span>{t("多")}</span>
         </div>
       </div>
-    </section>
+    </SectionCard>
   );
 }

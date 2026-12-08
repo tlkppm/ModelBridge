@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, pluginText, type CommitSettingsView } from "../../shared/api";
+import { GitCommitHorizontal, Pencil, RotateCcw, Sparkles } from "lucide-react";
+import {
+  Badge,
+  Button,
+  Modal,
+  ModelSelect,
+  SectionCard,
+  Textarea,
+  notify,
+  type ModelSelectOption,
+} from "../../components/ui";
 import { commitPromptLocale } from "../../i18n/runtime";
 import { useI18n } from "../../i18n/store";
+import { api, pluginText, type CommitSettingsView } from "../../shared/api";
 import { useAppStore } from "../../shared/store/appStore";
-import { Button } from "../../shared/ui/Button";
-import { Modal } from "../../shared/ui/Modal";
-import { ModelSelect, type ModelSelectOption } from "../../shared/ui/ModelSelect";
-import { claudeIcon, flatColorOrganizationIcon, openAiIcon } from "../../shared/ui/icons";
-import { TitledCard } from "../../shared/ui/TitledCard";
-import { useMessage } from "../../shared/ui/message";
-import controls from "../../shared/ui/Controls.module.scss";
 import { modelProviderName } from "../../shared/utils/modelProvider";
-import styles from "./CommitSettingsCard.module.scss";
 
 function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
@@ -20,7 +23,6 @@ function errorText(cause: unknown) {
 export function CommitSettingsCard() {
   const { models, plugins } = useAppStore();
   const { locale } = useI18n();
-  const message = useMessage();
   const [view, setView] = useState<CommitSettingsView | null>(null);
   const [modelDraft, setModelDraft] = useState("");
   const [editing, setEditing] = useState(false);
@@ -47,13 +49,13 @@ export function CommitSettingsCard() {
           setModelDraft(loaded.model_id);
         }
       } catch (cause) {
-        if (active) message(errorText(cause));
+        if (active) notify.error(errorText(cause));
       }
     })();
     return () => {
       active = false;
     };
-  }, [locale, message]);
+  }, [locale]);
 
   const modelOptions = useMemo(() => {
     const options: ModelSelectOption[] = [{ value: "", label: t("直连"), group: "Cursor" }];
@@ -62,25 +64,25 @@ export function CommitSettingsCard() {
       seen.add(model.model_hash);
       options.push({
         value: model.model_hash,
-        label: model.display_name && model.display_name !== model.model_id
-          ? `${model.display_name}（${model.model_id}）`
-          : model.display_name || model.model_id,
+        label:
+          model.display_name && model.display_name !== model.model_id
+            ? `${model.display_name}（${model.model_id}）`
+            : model.display_name || model.model_id,
+        description: model.model_id,
         group: modelProviderName(model),
-        icon: model.type === "anthropic" ? claudeIcon : openAiIcon,
       });
     }
     for (const plugin of plugins) {
       for (const provider of plugin.providers) {
         if (!provider.configured) continue;
         const group = pluginText(provider.displayName, locale) || plugin.name;
-        for (const model of provider.models.filter((model) => model.enabled)) {
+        for (const model of provider.models.filter((item) => item.enabled)) {
           seen.add(model.id);
           options.push({
             value: model.id,
             label: model.displayName,
+            description: model.modelId,
             group,
-            iconSrc: model.icon || undefined,
-            icon: model.icon ? undefined : flatColorOrganizationIcon,
           });
         }
       }
@@ -127,11 +129,11 @@ export function CommitSettingsCard() {
         setEditing(false);
       }
     } catch (cause) {
-      message(errorText(cause));
+      notify.error(errorText(cause));
     } finally {
       setSavingModel(false);
     }
-  }, [modelDraft, view, persist, message]);
+  }, [modelDraft, view, persist]);
 
   const openPrompt = useCallback(() => {
     if (!view) return;
@@ -146,84 +148,137 @@ export function CommitSettingsCard() {
       const saved = await persist(view.model_id, promptDraft);
       if (saved) setView(saved);
       setPromptOpen(false);
-      message(t("提示词设置已保存"));
+      notify.success(t("提示词设置已保存"));
     } catch (cause) {
-      message(errorText(cause));
+      notify.error(errorText(cause));
     } finally {
       setSavingPrompt(false);
     }
-  }, [view, promptDraft, persist, message]);
+  }, [view, promptDraft, persist]);
 
   const resetPrompt = useCallback(() => {
     if (!view) return;
     setPromptDraft(view.default_prompt);
   }, [view]);
 
-  const selectedModelLabel = modelOptions.find((option) => option.value === view?.model_id)?.label
-    ?? view?.model_id
-    ?? t("加载中…");
+  const selectedModelLabel =
+    modelOptions.find((option) => option.value === view?.model_id)?.label ??
+    view?.model_id ??
+    t("加载中…");
+
+  const hasCustomPrompt = Boolean(view?.prompt.trim());
+
   const action = editing ? (
-    <div className={styles.actionGroup}>
-      <Button size="small" disabled={savingModel} onClick={cancelModelEdit}>{t("取消")}</Button>
-      <Button variant="primary" size="small" disabled={savingModel} onClick={() => void saveModel()}>
+    <div className="flex items-center gap-2">
+      <Button variant="ghost" size="sm" disabled={savingModel} onClick={cancelModelEdit}>
+        {t("取消")}
+      </Button>
+      <Button
+        variant="primary"
+        size="sm"
+        loading={savingModel}
+        disabled={savingModel}
+        onClick={() => void saveModel()}
+      >
         {savingModel ? t("保存中…") : t("保存")}
       </Button>
     </div>
   ) : (
-    <div className={styles.actionGroup}>
-      <button type="button" className={styles.textButton} disabled={!view} onClick={openPrompt}>
-        {t("提示词设置")}
-      </button>
-      <button type="button" className={styles.textButton} disabled={!view} onClick={editModel}>
-        {t("编辑")}
-      </button>
+    <div className="flex items-center gap-2">
+      <Button variant="secondary" size="sm" disabled={!view} onClick={openPrompt}>
+        <Sparkles className="h-3.5 w-3.5" />
+        <span>{t("提示词设置")}</span>
+      </Button>
+      <Button variant="secondary" size="sm" disabled={!view} onClick={editModel}>
+        <Pencil className="h-3.5 w-3.5" />
+        <span>{t("编辑")}</span>
+      </Button>
     </div>
   );
 
   return (
     <>
-      <TitledCard title={t("Commit 提交代码模型设置")} action={action}>
-        <div className={styles.content}>
-          <div className={styles.row}>
-            <div className={styles.details}>
-              <strong>{t("生成模型")}</strong>
-            </div>
-            {editing ? <div className={styles.select}>
-              <ModelSelect
-                mode="single"
-                value={modelDraft}
-                options={modelOptions}
-                disabled={savingModel}
-                label={t("生成模型")}
-                onChange={setModelDraft}
-              />
-            </div> : <span className={styles.value}>{selectedModelLabel}</span>}
+      <SectionCard
+        icon={<GitCommitHorizontal className="h-4 w-4" />}
+        title={t("Commit 提交代码模型设置")}
+        action={action}
+      >
+        <div className="divide-y divide-border-subtle">
+          <div className="flex flex-col gap-2 py-2.5 first:pt-0 sm:flex-row sm:items-center sm:justify-between">
+            <span className="text-[13px] font-medium text-primary">{t("生成模型")}</span>
+            {editing ? (
+              <div className="w-full sm:w-80">
+                <ModelSelect
+                  value={modelDraft}
+                  options={modelOptions}
+                  disabled={savingModel}
+                  ariaLabel={t("生成模型")}
+                  onChange={setModelDraft}
+                />
+              </div>
+            ) : (
+              <span className="truncate text-xs text-secondary">{selectedModelLabel}</span>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-4 py-2.5 last:pb-0">
+            <span className="text-[13px] font-medium text-primary">{t("提交信息提示词")}</span>
+            {view ? (
+              <Badge variant={hasCustomPrompt ? "accent" : "neutral"} size="sm">
+                {hasCustomPrompt ? t("自定义") : t("默认")}
+              </Badge>
+            ) : (
+              <span className="text-xs text-subtle">{t("加载中…")}</span>
+            )}
           </div>
         </div>
-      </TitledCard>
+      </SectionCard>
 
       <Modal
         open={promptOpen}
+        onOpenChange={setPromptOpen}
         title={t("提示词设置")}
-        wide
-        fullHeight
-        busy={savingPrompt}
-        onClose={() => setPromptOpen(false)}
-        onSubmit={() => void savePrompt()}
-        submitLabel={t("保存")}
-        closeLabel={t("取消")}
-        secondaryAction={
-          <button type="button" className={controls.secondary} onClick={resetPrompt}>
-            {t("恢复默认")}
-          </button>
+        size="lg"
+        preventClose={savingPrompt}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={savingPrompt}
+              onClick={resetPrompt}
+              className="mr-auto"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{t("恢复默认")}</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={savingPrompt}
+              onClick={() => setPromptOpen(false)}
+            >
+              {t("取消")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={savingPrompt}
+              disabled={savingPrompt}
+              onClick={() => void savePrompt()}
+            >
+              {savingPrompt ? t("保存中…") : t("保存")}
+            </Button>
+          </>
         }
       >
-        <textarea
-          className={styles.promptEditor}
+        <Textarea
+          mono
+          rows={14}
           value={promptDraft}
           spellCheck={false}
           aria-label={t("提交信息提示词")}
           onChange={(event) => setPromptDraft(event.target.value)}
+          className="min-h-[320px] leading-relaxed"
         />
       </Modal>
     </>

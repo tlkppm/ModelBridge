@@ -1,4 +1,7 @@
 //! Persists provider call payloads, timing, and usage.
+use std::borrow::Cow;
+
+use serde_json::Value;
 use sqlx::Row;
 
 use crate::{
@@ -7,6 +10,9 @@ use crate::{
 };
 
 use super::{compression, now_ms, Store};
+
+const MIN_OMITTED_BASE64_BYTES: usize = 256;
+const EMBEDDED_DATA_URL_SCAN_MIN_BYTES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContextUsageAnchor {
@@ -106,24 +112,29 @@ impl Store {
         detailed: bool,
     ) -> Result<()> {
         let body_json = serde_json::to_vec(body)?;
+        let raw_byte_count = body_json.len() as i64;
         let _write = self.writes.lock().await;
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if detailed {
             let headers = compression::encode(&serde_json::to_vec(headers)?)?;
-            let body = compression::encode(&body_json)?;
+            let stored_body = match sanitize_recorded_request_body(body) {
+                Cow::Borrowed(_) => body_json,
+                Cow::Owned(sanitized) => serde_json::to_vec(&sanitized)?,
+            };
+            let body = compression::encode(&stored_body)?;
             sqlx::query("INSERT INTO llm_call_requests(call_id, headers_data, body_data, headers_encoding, body_encoding, byte_count) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM llm_calls WHERE call_id = ?)")
                 .bind(call_id)
                 .bind(&headers.data)
                 .bind(&body.data)
                 .bind(headers.encoding)
                 .bind(body.encoding)
-                .bind(body_json.len() as i64)
+                .bind(raw_byte_count)
                 .bind(call_id)
                 .execute(&mut *transaction)
                 .await?;
         }
         sqlx::query("UPDATE llm_calls SET request_bytes = ? WHERE call_id = ?")
-            .bind(body_json.len() as i64)
+            .bind(raw_byte_count)
             .bind(call_id)
             .execute(&mut *transaction)
             .await?;
@@ -272,6 +283,8 @@ impl Store {
             .bind(call_id)
             .execute(&self.pool)
             .await?;
+        drop(_write);
+        self.maybe_schedule_observability_prune();
         Ok(())
     }
 
@@ -368,6 +381,189 @@ impl Store {
             })
             .collect()
     }
+}
+
+pub(super) fn sanitize_recorded_request_body(body: &Value) -> Cow<'_, Value> {
+    if !contains_omittable_base64(body) {
+        return Cow::Borrowed(body);
+    }
+    let mut sanitized = body.clone();
+    omit_base64_in_value(&mut sanitized);
+    Cow::Owned(sanitized)
+}
+
+fn contains_omittable_base64(value: &Value) -> bool {
+    match value {
+        Value::String(text) => is_omittable_data_url(text) || has_embedded_binary_data_url(text),
+        Value::Array(items) => items.iter().any(contains_omittable_base64),
+        Value::Object(map) => {
+            if is_anthropic_base64_source(map) {
+                return true;
+            }
+            for (key, child) in map {
+                if is_binary_base64_key(key) {
+                    if let Value::String(text) = child {
+                        if is_omittable_raw_base64(text) {
+                            return true;
+                        }
+                    }
+                }
+                if contains_omittable_base64(child) {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn omit_base64_in_value(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some(replacement) = omit_data_url_string(text) {
+                *text = replacement;
+            } else if has_embedded_binary_data_url(text) {
+                *text = omit_embedded_data_urls(text);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                omit_base64_in_value(item);
+            }
+        }
+        Value::Object(map) => {
+            if is_anthropic_base64_source(map) {
+                let media_type = map
+                    .get("media_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("binary")
+                    .to_owned();
+                if let Some(Value::String(data)) = map.get_mut("data") {
+                    let bytes = data.len();
+                    *data = format!("[omitted base64 {media_type} payload; bytes={bytes}]");
+                }
+            }
+            for (key, child) in map.iter_mut() {
+                if is_binary_base64_key(key) {
+                    if let Value::String(text) = child {
+                        if is_omittable_raw_base64(text) {
+                            let bytes = text.len();
+                            *text = format!("[omitted base64 payload; bytes={bytes}]");
+                            continue;
+                        }
+                    }
+                }
+                omit_base64_in_value(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_anthropic_base64_source(map: &serde_json::Map<String, Value>) -> bool {
+    map.get("type").and_then(Value::as_str) == Some("base64")
+        && map
+            .get("data")
+            .and_then(Value::as_str)
+            .is_some_and(is_omittable_raw_base64)
+}
+
+fn is_binary_base64_key(key: &str) -> bool {
+    matches!(key, "image_data" | "imageData" | "b64_json" | "file_bytes")
+}
+
+fn is_omittable_raw_base64(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.len() >= MIN_OMITTED_BASE64_BYTES
+        && !trimmed.starts_with("[omitted ")
+        && !trimmed.starts_with("[base64 ")
+}
+
+fn is_binary_mime(mime: &str) -> bool {
+    mime.starts_with("image/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime == "application/octet-stream"
+        || mime == "application/pdf"
+}
+
+fn is_omittable_data_url(text: &str) -> bool {
+    omit_data_url_string(text).is_some()
+}
+
+fn omit_data_url_string(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("data:")?;
+    let marker = rest.find(";base64,")?;
+    let mime = &rest[..marker];
+    if !is_binary_mime(mime) {
+        return None;
+    }
+    let payload = &rest[marker + ";base64,".len()..];
+    if payload.len() < MIN_OMITTED_BASE64_BYTES {
+        return None;
+    }
+    Some(format!(
+        "[omitted base64 {mime} payload; bytes={}]",
+        payload.len()
+    ))
+}
+
+fn has_embedded_binary_data_url(text: &str) -> bool {
+    if text.len() < EMBEDDED_DATA_URL_SCAN_MIN_BYTES {
+        return false;
+    }
+    for prefix in [
+        "data:image/",
+        "data:audio/",
+        "data:video/",
+        "data:application/octet-stream;base64,",
+        "data:application/pdf;base64,",
+    ] {
+        if text.contains(prefix) && text.contains(";base64,") {
+            return true;
+        }
+    }
+    false
+}
+
+fn omit_embedded_data_urls(text: &str) -> String {
+    let mut output = String::with_capacity(text.len().min(4096));
+    let mut cursor = 0;
+    while let Some(rel_start) = text[cursor..].find("data:") {
+        let start = cursor + rel_start;
+        output.push_str(&text[cursor..start]);
+        let candidate = &text[start + "data:".len()..];
+        let Some(marker) = candidate.find(";base64,") else {
+            output.push_str("data:");
+            cursor = start + "data:".len();
+            continue;
+        };
+        let mime = &candidate[..marker];
+        if marker > 64 || !is_binary_mime(mime) {
+            output.push_str("data:");
+            cursor = start + "data:".len();
+            continue;
+        }
+        let payload_start = start + "data:".len() + marker + ";base64,".len();
+        let payload_len = text[payload_start..]
+            .bytes()
+            .take_while(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'-' | b'_')
+            })
+            .count();
+        if payload_len >= MIN_OMITTED_BASE64_BYTES {
+            output.push_str(&format!(
+                "[omitted base64 {mime} payload; bytes={payload_len}]"
+            ));
+            cursor = payload_start + payload_len;
+        } else {
+            output.push_str("data:");
+            cursor = start + "data:".len();
+        }
+    }
+    output.push_str(&text[cursor..]);
+    output
 }
 
 fn as_i64(value: Option<u64>) -> Option<i64> {

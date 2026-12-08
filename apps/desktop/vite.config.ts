@@ -1,4 +1,5 @@
 import { codeInspectorPlugin } from "code-inspector-plugin";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { staticI18nPlugin } from "./plugins/static-i18n-plugin.ts";
@@ -10,6 +11,7 @@ export default defineConfig(async ({ command }) => ({
   base: "/__byok-api__/",
   plugins: [
     staticI18nPlugin(),
+    tailwindcss(),
     ...(command === "serve"
       ? [codeInspectorPlugin({
           bundler: "vite",

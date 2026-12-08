@@ -1,13 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
-import { Icon } from "../shared/ui/Icon";
-import {
-  windowCloseIcon,
-  windowMaximizeIcon,
-  windowMinimizeIcon,
-  windowRestoreIcon,
-} from "../shared/ui/icons";
-import styles from "./WindowControls.module.scss";
+import { Copy, Minus, Square, X } from "lucide-react";
 
 export function WindowControls() {
   const [maximized, setMaximized] = useState(false);
@@ -23,10 +16,12 @@ export function WindowControls() {
     };
 
     void updateMaximized();
-    void appWindow.onResized(() => void updateMaximized()).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    });
+    void appWindow
+      .onResized(() => void updateMaximized())
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      });
 
     return () => {
       disposed = true;
@@ -37,33 +32,35 @@ export function WindowControls() {
   const appWindow = getCurrentWindow();
   const maximizeLabel = maximized ? t("还原窗口") : t("最大化窗口");
 
-  return <div className={styles.root}>
-    <button
-      type="button"
-      className={styles.button}
-      aria-label={t("最小化窗口")}
-      title={t("最小化窗口")}
-      onClick={() => void appWindow.minimize()}
-    >
-      <Icon icon={windowMinimizeIcon} size="1.1em" />
-    </button>
-    <button
-      type="button"
-      className={styles.button}
-      aria-label={maximizeLabel}
-      title={maximizeLabel}
-      onClick={() => void appWindow.toggleMaximize()}
-    >
-      <Icon icon={maximized ? windowRestoreIcon : windowMaximizeIcon} size="1.1em" />
-    </button>
-    <button
-      type="button"
-      className={[styles.button, styles.close].join(" ")}
-      aria-label={t("关闭窗口")}
-      title={t("关闭窗口")}
-      onClick={() => void appWindow.close()}
-    >
-      <Icon icon={windowCloseIcon} size="1.1em" />
-    </button>
-  </div>;
+  return (
+    <div className="flex h-full items-stretch">
+      <button
+        type="button"
+        aria-label={t("最小化窗口")}
+        title={t("最小化窗口")}
+        onClick={() => void appWindow.minimize()}
+        className="flex w-11 items-center justify-center text-secondary transition-colors hover:bg-hover hover:text-primary"
+      >
+        <Minus className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        aria-label={maximizeLabel}
+        title={maximizeLabel}
+        onClick={() => void appWindow.toggleMaximize()}
+        className="flex w-11 items-center justify-center text-secondary transition-colors hover:bg-hover hover:text-primary"
+      >
+        {maximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
+      </button>
+      <button
+        type="button"
+        aria-label={t("关闭窗口")}
+        title={t("关闭窗口")}
+        onClick={() => void appWindow.close()}
+        className="flex w-11 items-center justify-center text-secondary transition-colors hover:bg-danger hover:text-white"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
 }

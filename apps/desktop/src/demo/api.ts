@@ -121,7 +121,7 @@ let proxySettings: ProxySettings = {
   has_password: false,
 };
 let tabSettings: TabSettings = { mode: "direct", address: "" };
-let storage: StatisticsStorage = { call_count: calls.length, trace_count: calls.length, database_bytes: 12_400_000, detail_bytes: 4_800_000, compressed_bytes: 2_100_000 };
+let storage: StatisticsStorage = { call_count: calls.length, trace_count: calls.length, database_bytes: 12_400_000, detail_bytes: 4_800_000, compressed_bytes: 2_100_000, reclaimable_bytes: 0, models_config_path: "~/.cursor-byok-v3/models.json" };
 
 export function installDemoApi() {
   const nativeFetch = window.fetch.bind(window);
@@ -216,7 +216,7 @@ export function installDemoApi() {
     if (path === "/settings/storage/statistics" && method === "GET") return json(storage);
     if (path === "/settings/storage/statistics") {
       const scope = (body as { scope?: string } | null)?.scope ?? "details";
-      storage = scope === "all" ? { call_count: 0, trace_count: 0, database_bytes: 0, detail_bytes: 0, compressed_bytes: 0 } : storage;
+      storage = scope === "all" ? { ...storage, call_count: 0, trace_count: 0, database_bytes: 0, detail_bytes: 0, compressed_bytes: 0, reclaimable_bytes: 0 } : { ...storage, detail_bytes: 0, reclaimable_bytes: 0 };
       return json(storage);
     }
     if (path === "/settings/proxy" && method === "GET") return json(proxySettings);

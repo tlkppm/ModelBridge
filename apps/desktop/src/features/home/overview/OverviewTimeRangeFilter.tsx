@@ -1,130 +1,207 @@
-import { autoUpdate, computePosition, flip, offset, shift, size } from "@floating-ui/dom";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { parseTimeInput } from "../../../shared/utils/parseTimeInput";
-import controls from "../../../shared/ui/Controls.module.scss";
-import { Icon } from "../../../shared/ui/Icon";
-import { ModelSelect, type ModelSelectOption } from "../../../shared/ui/ModelSelect";
-import { TooltipTrigger } from "../../../shared/ui/TooltipTrigger";
-import { refreshIcon } from "../../../shared/ui/icons";
-import styles from "./OverviewTimeRangeFilter.module.scss";
+import type { KeyboardEvent } from "react";
+import { CalendarRange } from "lucide-react";
+import {
+  Button,
+  FormField,
+  Input,
+  ModelSelect,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  type ModelSelectOption,
+} from "../../../components/ui";
+import { cn } from "../../../shared/lib/cn";
+import { formatTimeInput, parseTimeInput } from "../../../shared/utils/parseTimeInput";
 
-export type OverviewRangePreset = "ten-minutes" | "hour" | "today" | "week" | "month" | "custom";
-export type QuickPreset = "four-hours" | "twenty-four-hours";
+export type OverviewRangePreset = "24h" | "7d" | "30d" | "all" | "custom";
+export type QuickDurationPreset = "10m" | "1h" | "4h" | "today";
 
-export function OverviewTimeRangeFilter({ value, quick, customOpen, customStart, customEnd, modelOptions, selectedModels, busy, onSelect, onQuickSelect, onCustomOpenChange, onCustomStartChange, onCustomEndChange, onSelectedModelsChange, onCustomApply, onRefresh }: {
+export interface OverviewTimeRangeFilterProps {
   value: OverviewRangePreset;
-  quick: QuickPreset | null;
+  quick: QuickDurationPreset | null;
   customOpen: boolean;
   customStart: string;
   customEnd: string;
   modelOptions: ModelSelectOption[];
-  selectedModels: string[];
-  busy: boolean;
+  selectedModel: string;
   onSelect: (value: Exclude<OverviewRangePreset, "custom">) => void;
-  onQuickSelect: (durationMs: number) => void;
+  onQuickSelect: (preset: QuickDurationPreset) => void;
   onCustomOpenChange: (open: boolean) => void;
   onCustomStartChange: (value: string) => void;
   onCustomEndChange: (value: string) => void;
-  onSelectedModelsChange: (value: string[]) => void;
+  onSelectedModelChange: (value: string) => void;
   onCustomApply: () => void;
-  onRefresh: () => void;
-}) {
+}
+
+export function OverviewTimeRangeFilter({
+  value,
+  quick,
+  customOpen,
+  customStart,
+  customEnd,
+  modelOptions,
+  selectedModel,
+  onSelect,
+  onQuickSelect,
+  onCustomOpenChange,
+  onCustomStartChange,
+  onCustomEndChange,
+  onSelectedModelChange,
+  onCustomApply,
+}: OverviewTimeRangeFilterProps) {
   const presets: Array<{ value: Exclude<OverviewRangePreset, "custom">; label: string }> = [
-    { value: "hour", label: t("近1小时") },
+    { value: "24h", label: t("近24小时") },
+    { value: "7d", label: t("近一周") },
+    { value: "30d", label: t("近一个月") },
+    { value: "all", label: t("全部") },
+  ];
+
+  const quickPresets: Array<{ value: QuickDurationPreset; label: string }> = [
+    { value: "10m", label: t("近10分钟") },
+    { value: "1h", label: t("近1小时") },
+    { value: "4h", label: t("近4小时") },
     { value: "today", label: t("近1自然日") },
-    { value: "ten-minutes", label: t("近10分钟") },
-    { value: "week", label: t("近一周") },
-    { value: "month", label: t("近一个月") },
   ];
-  const quickPresets: Array<{ value: QuickPreset; label: string }> = [
-    { value: "four-hours", label: t("近4小时") },
-    { value: "twenty-four-hours", label: t("近24小时") },
-  ];
-  const customButton = useRef<HTMLButtonElement>(null);
-  const popover = useRef<HTMLDivElement>(null);
-  const popoverId = useId();
-  const [position, setPosition] = useState({ left: 0, top: 0, width: 300, maxHeight: 480 });
-
-  useLayoutEffect(() => {
-    if (!customOpen || !customButton.current || !popover.current) return;
-    return autoUpdate(customButton.current, popover.current, () => void computePosition(customButton.current!, popover.current!, {
-      placement: "bottom-end",
-      middleware: [offset(5), flip({ padding: 10 }), shift({ padding: 10 }), size({
-        padding: 10,
-        apply: ({ availableHeight }) => setPosition((current) => ({
-          ...current,
-          maxHeight: Math.max(240, availableHeight),
-        })),
-      })],
-    }).then(({ x, y }) => setPosition((current) => ({ ...current, left: x, top: y }))));
-  }, [customOpen]);
-
-  useEffect(() => {
-    if (!customOpen) return;
-    const closeOutside = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!customButton.current?.contains(target) && !popover.current?.contains(target)) onCustomOpenChange(false);
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    return () => document.removeEventListener("pointerdown", closeOutside);
-  }, [customOpen, onCustomOpenChange]);
 
   const parsedStart = parseTimeInput(customStart);
   const parsedEnd = parseTimeInput(customEnd);
+  const startInvalid = customStart.trim().length > 0 && parsedStart === null;
+  const endInvalid = customEnd.trim().length > 0 && parsedEnd === null;
+  const rangeInverted = parsedStart !== null && parsedEnd !== null && parsedStart >= parsedEnd;
   const customValid = parsedStart !== null && parsedEnd !== null && parsedStart < parsedEnd;
-  return <div className={styles.root} aria-label={t("概览时间范围")}>
-    <div className={styles.presets}>
-      {presets.map((preset) => <button
-        key={preset.value}
-        type="button"
-        aria-pressed={value === preset.value}
-        onClick={() => onSelect(preset.value)}
-      >{preset.label}</button>)}
-      <button
-        ref={customButton}
-        type="button"
-        aria-haspopup="dialog"
-        aria-controls={customOpen ? popoverId : undefined}
-        aria-expanded={customOpen}
-        aria-pressed={value === "custom"}
-        onClick={() => onCustomOpenChange(!customOpen)}
-      >{t("自定义")}</button>
+
+  const startError = startInvalid ? t("请输入有效的时间格式") : undefined;
+  const endError = endInvalid
+    ? t("请输入有效的时间格式")
+    : rangeInverted
+      ? t("开始时间须早于结束时间")
+      : undefined;
+
+  const startHint =
+    !startInvalid && parsedStart !== null ? formatTimeInput(new Date(parsedStart)) : undefined;
+  const endHint =
+    !endInvalid && !rangeInverted && parsedEnd !== null
+      ? formatTimeInput(new Date(parsedEnd))
+      : undefined;
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && customValid) {
+      event.preventDefault();
+      onCustomApply();
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2" aria-label={t("概览时间范围")}>
+      <div className="inline-flex items-center gap-0.5 rounded-lg border border-border-default bg-muted p-0.5">
+        {presets.map((preset) => (
+          <button
+            key={preset.value}
+            type="button"
+            aria-pressed={value === preset.value}
+            onClick={() => onSelect(preset.value)}
+            className={cn(
+              "h-7 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+              value === preset.value
+                ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
+                : "text-secondary hover:text-primary",
+            )}
+          >
+            {preset.label}
+          </button>
+        ))}
+
+        <Popover open={customOpen} onOpenChange={onCustomOpenChange}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-pressed={value === "custom"}
+              className={cn(
+                "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                value === "custom"
+                  ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
+                  : "text-secondary hover:text-primary",
+              )}
+            >
+              <CalendarRange className="h-3.5 w-3.5" />
+              <span>{t("自定义")}</span>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={8}
+            aria-label={t("自定义概览筛选")}
+            className="w-[332px] max-w-[calc(100vw-32px)] space-y-3.5 p-4"
+          >
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-primary">{t("快捷时间范围")}</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {quickPresets.map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    aria-pressed={value === "custom" && quick === preset.value}
+                    onClick={() => onQuickSelect(preset.value)}
+                    className={cn(
+                      "rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                      value === "custom" && quick === preset.value
+                        ? "border-accent/40 bg-active text-accent"
+                        : "border-border-subtle bg-muted text-secondary hover:border-border-default hover:text-primary",
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5 border-t border-border-subtle pt-3">
+              <FormField label={t("开始时间")} error={startError} hint={startHint}>
+                <Input
+                  type="text"
+                  className="h-8 text-xs"
+                  invalid={startInvalid}
+                  placeholder={t("如：2026-08-23 09:00、1小时前")}
+                  value={customStart}
+                  onChange={(event) => onCustomStartChange(event.target.value)}
+                  onKeyDown={handleKeyDown}
+                />
+              </FormField>
+
+              <FormField label={t("结束时间")} error={endError} hint={endHint}>
+                <Input
+                  type="text"
+                  className="h-8 text-xs"
+                  invalid={endInvalid || rangeInverted}
+                  placeholder={t("如：现在、2026-08-23 18:00")}
+                  value={customEnd}
+                  onChange={(event) => onCustomEndChange(event.target.value)}
+                  onKeyDown={handleKeyDown}
+                />
+              </FormField>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-border-subtle pt-3">
+              <Button variant="ghost" size="xs" onClick={() => onCustomOpenChange(false)}>
+                {t("取消")}
+              </Button>
+              <Button variant="primary" size="xs" disabled={!customValid} onClick={onCustomApply}>
+                {t("应用")}
+              </Button>
+            </div>
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      <ModelSelect
+        size="sm"
+        value={selectedModel}
+        onChange={onSelectedModelChange}
+        options={modelOptions}
+        emptyOptionLabel={t("全部模型")}
+        ariaLabel={t("模型")}
+        className="w-[188px]"
+      />
     </div>
-    <TooltipTrigger label={t("刷新")}><button className={controls.iconButton} aria-label={t("刷新")} disabled={busy} onClick={onRefresh}>
-      <Icon className={busy ? controls.spin : ""} icon={refreshIcon} size="1.1em" />
-    </button></TooltipTrigger>
-    {customOpen && createPortal(<div
-      id={popoverId}
-      ref={popover}
-      className={styles.popover}
-      role="dialog"
-      aria-label={t("自定义概览筛选")}
-      style={position}
-      onPointerDown={(event) => event.stopPropagation()}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          onCustomOpenChange(false);
-          customButton.current?.focus();
-        }
-      }}
-    >
-      <div className={styles.quickPresets} aria-label={t("快捷时间范围")}>
-        {quickPresets.map((preset) => <button
-          key={preset.value}
-          type="button"
-          aria-pressed={quick === preset.value}
-          onClick={() => onQuickSelect(preset.value === "four-hours" ? 4 * 60 * 60_000 : 24 * 60 * 60_000)}
-        >{preset.label}</button>)}
-      </div>
-      <label><span>{t("开始时间")}</span><input type="text" placeholder={t("如：2026-08-23 09:00、1小时前")} value={customStart} onChange={(event) => onCustomStartChange(event.target.value)} /></label>
-      <label><span>{t("结束时间")}</span><input type="text" placeholder={t("如：现在、2026-08-23 18:00")} value={customEnd} onChange={(event) => onCustomEndChange(event.target.value)} /></label>
-      <div className={styles.filterRow}><ModelSelect mode="multiple" label={t("模型")} value={selectedModels} options={modelOptions} onChange={onSelectedModelsChange} /></div>
-      <div className={styles.popoverActions}>
-        <button type="button" className={controls.secondary} onClick={() => onCustomOpenChange(false)}>{t("取消")}</button>
-        <button type="button" className={controls.primary} disabled={!customValid} onClick={onCustomApply}>{t("应用")}</button>
-      </div>
-    </div>, document.body)}
-  </div>;
+  );
 }

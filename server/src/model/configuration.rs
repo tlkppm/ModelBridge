@@ -124,34 +124,53 @@ pub struct ModelConfigInput {
     pub thinking_budget_tokens: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ModelConfig {
     pub model_hash: String,
+    #[serde(default)]
     pub sort_order: i64,
     pub display_name: String,
+    #[serde(default)]
     pub group_name: Option<String>,
+    #[serde(default)]
     pub provider_id: Option<String>,
     #[serde(rename = "type")]
     pub model_type: ModelType,
     pub base_url: String,
+    #[serde(default)]
     pub use_full_url: bool,
     pub api_key: String,
     pub tooltip_data: String,
     pub model_id: String,
+    #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
     pub openai_endpoint: String,
+    #[serde(default)]
     pub openai_extra_params_enabled: bool,
+    #[serde(default = "empty_object")]
     pub openai_extra_params: serde_json::Value,
+    #[serde(default)]
     pub custom_headers_enabled: bool,
+    #[serde(default = "empty_object")]
     pub custom_headers: serde_json::Value,
+    #[serde(default)]
     pub anthropic_extra_params_enabled: bool,
+    #[serde(default = "empty_object")]
     pub anthropic_extra_params: serde_json::Value,
+    #[serde(default)]
     pub context_window_tokens: Option<u64>,
+    #[serde(default)]
     pub max_completion_tokens: Option<u64>,
+    #[serde(default)]
     pub anthropic_max_tokens: Option<u64>,
+    #[serde(default)]
     pub anthropic_thinking_effort: Option<String>,
+    #[serde(default)]
     pub thinking_budget_tokens: Option<u64>,
+    #[serde(default)]
     pub created_at_ms: i64,
+    #[serde(default)]
     pub updated_at_ms: i64,
 }
 

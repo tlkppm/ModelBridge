@@ -1,15 +1,13 @@
 import { useEffect, useRef } from "react";
 import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
-import { TooltipProvider } from "./shared/ui/Tooltip";
-import { MessageProvider } from "./shared/ui/MessageProvider";
-import { useMessage } from "./shared/ui/message";
+import { AppToaster, TooltipProvider, notify } from "./components/ui";
 import { AppFrame } from "./shell/AppFrame";
 import { AppLayout } from "./shell/AppLayout";
-import { CallsPage } from "./features/calls/CallsPage";
-import { CallDetailsPage } from "./features/calls/CallDetailsPage";
-import { CursorSettingsPage } from "./features/models/CursorSettingsPage";
 import { AboutPage } from "./features/about/AboutPage";
+import { CallDetailsPage } from "./features/calls/CallDetailsPage";
+import { CallsPage } from "./features/calls/CallsPage";
 import { HomePage } from "./features/home/HomePage";
+import { CursorSettingsPage } from "./features/models/CursorSettingsPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { useAppStore } from "./shared/store/appStore";
 import { updateStore } from "./shared/store/updateStore";
@@ -34,21 +32,22 @@ export function App() {
           </Route>
         </Routes>
       </HashRouter>
-      <AppMessages />
+      <AppNotifications />
     </TooltipProvider>
   );
 }
 
-function AppMessages() {
+function AppNotifications() {
   const { error } = useAppStore();
   const previousError = useRef<string | null>(null);
   const lastAutomaticUpdateCheckAt = useRef(0);
-  const showMessage = useMessage();
 
   useEffect(() => {
-    if (error && error !== previousError.current) showMessage(error);
+    if (error && error !== previousError.current) {
+      notify.error(error);
+    }
     previousError.current = error;
-  }, [error, showMessage]);
+  }, [error]);
 
   useEffect(() => {
     let disposed = false;
@@ -57,13 +56,15 @@ function AppMessages() {
       if (now - lastAutomaticUpdateCheckAt.current < AUTO_UPDATE_CHECK_INTERVAL_MS) return;
       lastAutomaticUpdateCheckAt.current = now;
       const previousVersion = updateStore.getSnapshot().availableVersion;
-      void updateStore.check().then((version) => {
-        if (disposed || !version || version === previousVersion) return;
-        showMessage(t("发现新版本 {version}，可在设置中安装", { version }), { duration: 6_000 });
-      }).catch(() => {
-        if (!disposed) lastAutomaticUpdateCheckAt.current = 0;
-        // Automatic checks are best-effort; manual checks in Settings report errors.
-      });
+      void updateStore
+        .check()
+        .then((version) => {
+          if (disposed || !version || version === previousVersion) return;
+          notify.info(t("发现新版本 {version}，可在设置中安装", { version }), 6_000);
+        })
+        .catch(() => {
+          if (!disposed) lastAutomaticUpdateCheckAt.current = 0;
+        });
     };
     const checkWhenVisible = () => {
       if (document.visibilityState === "visible") checkAutomatically();
@@ -81,7 +82,7 @@ function AppMessages() {
       document.removeEventListener("visibilitychange", checkWhenVisible);
       window.clearInterval(timer);
     };
-  }, [showMessage]);
+  }, []);
 
-  return <MessageProvider />;
+  return <AppToaster />;
 }
