@@ -208,7 +208,7 @@ export function ContributionCalendarChart({
       icon={<CalendarDays className="h-4 w-4" />}
       action={
         <div
-          className="inline-flex items-center gap-0.5 rounded-lg border border-border-subtle bg-muted p-0.5"
+          className="inline-flex items-center gap-0.5 rounded-lg border border-border-default bg-muted p-0.5"
           role="group"
           aria-label={t("选择年份")}
         >
@@ -217,10 +217,10 @@ export function ContributionCalendarChart({
             aria-pressed={selectedYear === "rolling"}
             onClick={() => onYearChange("rolling")}
             className={cn(
-              "rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+              "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
               selectedYear === "rolling"
-                ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
-                : "text-secondary hover:text-primary",
+                ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
+                : "border-transparent text-secondary hover:text-primary",
             )}
           >
             {t("近一年")}
@@ -232,10 +232,10 @@ export function ContributionCalendarChart({
               aria-pressed={selectedYear === year}
               onClick={() => onYearChange(year)}
               className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                "rounded-md border px-2.5 py-1 text-xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                 selectedYear === year
-                  ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
-                  : "text-secondary hover:text-primary",
+                  ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
+                  : "border-transparent text-secondary hover:text-primary",
               )}
             >
               {year}

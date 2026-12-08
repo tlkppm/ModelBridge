@@ -514,17 +514,17 @@ export function CursorSettingsPage() {
           <div
             role="group"
             aria-label={t("模型分组方式")}
-            className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-muted p-0.5"
+            className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-muted p-0.5"
           >
             <button
               type="button"
               aria-pressed={grouping === "flat"}
               onClick={() => setGrouping("flat")}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all outline-none",
+                "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[13px] font-medium transition-all outline-none",
                 grouping === "flat"
-                  ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
-                  : "text-secondary hover:text-primary",
+                  ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
+                  : "border-transparent text-secondary hover:text-primary",
               )}
             >
               <LayoutGrid className="h-3.5 w-3.5" />
@@ -536,10 +536,10 @@ export function CursorSettingsPage() {
                 aria-pressed={grouping === "provider"}
                 onClick={() => setGrouping("provider")}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all outline-none",
+                  "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[13px] font-medium transition-all outline-none",
                   grouping === "provider"
-                    ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
-                    : "text-secondary hover:text-primary",
+                    ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
+                    : "border-transparent text-secondary hover:text-primary",
                 )}
               >
                 <Building2 className="h-3.5 w-3.5" />
@@ -552,10 +552,10 @@ export function CursorSettingsPage() {
                 aria-pressed={grouping === "type"}
                 onClick={() => setGrouping("type")}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all outline-none",
+                  "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[13px] font-medium transition-all outline-none",
                   grouping === "type"
-                    ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
-                    : "text-secondary hover:text-primary",
+                    ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
+                    : "border-transparent text-secondary hover:text-primary",
                 )}
               >
                 <Layers className="h-3.5 w-3.5" />
@@ -563,7 +563,7 @@ export function CursorSettingsPage() {
               </button>
             )}
           </div>
-          <span className="text-xs tabular-nums text-subtle">
+          <span className="text-[13px] tabular-nums text-secondary">
             {t("共 {count} 个模型", { count: models.length })}
           </span>
         </div>

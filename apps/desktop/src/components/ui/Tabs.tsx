@@ -15,7 +15,7 @@ export function TabsList({
     <TabsPrimitive.List
       className={cn(
         variant === "segmented"
-          ? "inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-muted p-1"
+          ? "inline-flex items-center gap-1 rounded-lg border border-border-default bg-muted p-1"
           : "flex items-center gap-1 border-b border-border-subtle",
         className,
       )}
@@ -36,8 +36,8 @@ export function TabsTrigger({
       className={cn(
         "inline-flex items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-all outline-none select-none disabled:pointer-events-none disabled:opacity-45",
         variant === "segmented"
-          ? "rounded-md px-3 py-1.5 text-xs text-secondary hover:text-primary data-[state=active]:bg-surface data-[state=active]:text-primary data-[state=active]:shadow-[var(--shadow-sm)]"
-          : "relative -mb-px border-b-2 border-transparent px-3.5 py-2.5 text-xs text-secondary hover:text-primary data-[state=active]:border-accent data-[state=active]:text-primary",
+          ? "rounded-md border border-transparent px-3 py-1.5 text-[13px] text-secondary hover:text-primary data-[state=active]:border-border-default data-[state=active]:bg-elevated data-[state=active]:text-primary data-[state=active]:shadow-[var(--shadow-sm)]"
+          : "relative -mb-px border-b-2 border-transparent px-3.5 py-2.5 text-[13px] text-secondary hover:text-primary data-[state=active]:border-accent data-[state=active]:text-primary",
         className,
       )}
       {...props}

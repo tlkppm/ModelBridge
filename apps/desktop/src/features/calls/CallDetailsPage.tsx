@@ -9,7 +9,7 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
-import { Badge, Button, EmptyState, Tooltip, notify } from "../../components/ui";
+import { Badge, Button, EmptyState, ModelLogo, Tooltip, notify } from "../../components/ui";
 import { api, type CallDetail } from "../../shared/api";
 import { cn } from "../../shared/lib/cn";
 import { useAppStore } from "../../shared/store/appStore";
@@ -116,16 +116,28 @@ export function CallDetailsPage() {
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-canvas text-primary">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border-subtle bg-surface/75 px-5 py-3 backdrop-blur-sm">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border-default bg-sidebar/85 px-5 py-3.5 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-3">
           <Button variant="default" size="sm" onClick={handleBack}>
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>{t("返回")}</span>
           </Button>
 
+          {detail && (
+            <ModelLogo
+              modelId={detail.call.model_id}
+              displayName={detail.call.display_name}
+              baseUrl={detail.call.provider_url}
+              type={detail.call.request_type}
+              route={detail.call.route}
+              size="sm"
+              framed
+            />
+          )}
+
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-[15px] font-semibold tracking-tight text-primary">
+              <h1 className="truncate text-[16px] font-semibold tracking-tight text-primary">
                 {detail?.call.display_name ?? t("调用详情")}
               </h1>
               {statusMeta && (

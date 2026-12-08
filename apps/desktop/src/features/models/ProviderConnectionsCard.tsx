@@ -13,6 +13,7 @@ import {
   Input,
   JsonEditor,
   Modal,
+  ModelLogo,
   SecretInput,
   SectionCard,
   Select,
@@ -234,32 +235,41 @@ export function ProviderConnectionsCard({
               return (
                 <div
                   key={provider.provider_id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-hover/40"
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-hover/40"
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-[13px] font-semibold text-primary">
-                        {provider.name}
-                      </span>
-                      <Badge variant={provider.type === "anthropic" ? "warning" : "accent"}>
-                        {provider.type === "anthropic" ? "Anthropic" : "OpenAI"}
-                      </Badge>
-                      <Badge variant={inUse ? "success" : "neutral"}>
-                        {t("{count} 个模型", { count: provider.model_count })}
-                      </Badge>
-                      {provider.use_full_url && (
-                        <Badge variant="outline">{t("完整 URL")}</Badge>
-                      )}
-                      {provider.custom_headers_enabled && (
-                        <Badge variant="outline">{t("自定义 Headers")}</Badge>
-                      )}
-                    </div>
-                    <Tooltip content={provider.base_url} align="start">
-                      <div className="inline-flex max-w-full items-center gap-1.5 text-[11.5px] text-secondary">
-                        <Globe className="h-3 w-3 shrink-0 text-subtle" />
-                        <span className="truncate font-mono">{provider.base_url}</span>
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <ModelLogo
+                      baseUrl={provider.base_url}
+                      displayName={provider.name}
+                      type={provider.type}
+                      size="sm"
+                      framed
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-[14px] font-semibold text-primary">
+                          {provider.name}
+                        </span>
+                        <Badge variant={provider.type === "anthropic" ? "warning" : "accent"}>
+                          {provider.type === "anthropic" ? "Anthropic" : "OpenAI"}
+                        </Badge>
+                        <Badge variant={inUse ? "success" : "neutral"}>
+                          {t("{count} 个模型", { count: provider.model_count })}
+                        </Badge>
+                        {provider.use_full_url && (
+                          <Badge variant="outline">{t("完整 URL")}</Badge>
+                        )}
+                        {provider.custom_headers_enabled && (
+                          <Badge variant="outline">{t("自定义 Headers")}</Badge>
+                        )}
                       </div>
-                    </Tooltip>
+                      <Tooltip content={provider.base_url} align="start">
+                        <div className="inline-flex max-w-full items-center gap-1.5 text-xs text-secondary">
+                          <Globe className="h-3.5 w-3.5 shrink-0 text-subtle" />
+                          <span className="truncate font-mono">{provider.base_url}</span>
+                        </div>
+                      </Tooltip>
+                    </div>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">

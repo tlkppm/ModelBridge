@@ -10,9 +10,17 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
-import cursorIconUrl from "../shared/assets/icons/cursor.svg";
 import { api } from "../shared/api";
-import { Badge, Button, ConfirmDialog, Textarea, Tooltip, notify } from "../components/ui";
+import {
+  Badge,
+  BrandIcon,
+  Button,
+  ConfirmDialog,
+  Textarea,
+  Tooltip,
+  notify,
+  type ModelBrandKey,
+} from "../components/ui";
 import { cn } from "../shared/lib/cn";
 import { useI18n } from "../i18n/store";
 import { appStore, useAppStore } from "../shared/store/appStore";
@@ -27,7 +35,8 @@ type NavEntry =
       kind: "page";
       path: string;
       label: string;
-      icon: ComponentType<{ className?: string }> | string;
+      icon?: ComponentType<{ className?: string }>;
+      brand?: ModelBrandKey;
     }
   | { kind: "group"; label: string };
 
@@ -72,7 +81,7 @@ export function AppLayout() {
     { kind: "page", path: "/", label: t("数据概览"), icon: LayoutDashboard },
     { kind: "page", path: "/calls", label: t("调用详细"), icon: Activity },
     { kind: "group", label: t("模型配置") },
-    { kind: "page", path: "/harness/cursor", label: "Grok Build", icon: cursorIconUrl },
+    { kind: "page", path: "/harness/cursor", label: "Grok Build", brand: "cursor" },
     { kind: "group", label: t("设置") },
     { kind: "page", path: "/settings", label: t("系统设置"), icon: Settings },
     { kind: "page", path: "/about", label: t("关于"), icon: Info },
@@ -133,10 +142,11 @@ export function AppLayout() {
   }, []);
 
   const performAdAction = useCallback((action: AdAction) => {
-    if (action.type !== AdActionType.OpenBrowser) return;
-    void api.openExternalUrl(action.url).catch((cause) => {
-      notify.error(cause instanceof Error ? cause.message : String(cause));
-    });
+    if (action.type === AdActionType.OpenBrowser) {
+      void api.openExternalUrl(action.url).catch((cause) => {
+        notify.error(cause instanceof Error ? cause.message : String(cause));
+      });
+    }
   }, []);
 
   const openDismissAd = useCallback((ad: AdSlot) => {
@@ -170,9 +180,9 @@ export function AppLayout() {
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-canvas">
-      <aside className="flex w-[224px] shrink-0 flex-col border-r border-border-subtle bg-sidebar">
+      <aside className="flex w-[228px] shrink-0 flex-col border-r border-border-default bg-sidebar">
         <nav
-          className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 py-3"
+          className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-3.5"
           aria-label={t("主菜单")}
         >
           {navItems.map((item) => {
@@ -180,13 +190,13 @@ export function AppLayout() {
               return (
                 <div
                   key={`group-${item.label}`}
-                  className="mt-4 mb-1 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-subtle first:mt-0"
+                  className="mt-4 mb-1 px-2.5 text-[11.5px] font-semibold uppercase tracking-wider text-subtle first:mt-0"
                 >
                   {item.label}
                 </div>
               );
             }
-            const IconComponent = typeof item.icon === "string" ? null : item.icon;
+            const IconComponent = item.icon;
             return (
               <NavLink
                 key={item.path}
@@ -194,29 +204,38 @@ export function AppLayout() {
                 end={item.path === "/"}
                 className={({ isActive }) =>
                   cn(
-                    "group flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors",
+                    "group relative flex h-10 items-center gap-2.5 rounded-lg border px-2.5 text-[13.5px] font-medium transition-colors",
                     isActive
-                      ? "bg-active text-accent"
-                      : "text-secondary hover:bg-hover hover:text-primary",
+                      ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
+                      : "border-transparent text-secondary hover:bg-hover/70 hover:text-primary",
                   )
                 }
               >
                 {({ isActive }) => (
                   <>
-                    {IconComponent ? (
+                    {isActive && (
+                      <span
+                        className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-accent"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {item.brand ? (
+                      <BrandIcon
+                        brand={item.brand}
+                        size="sm"
+                        className={cn(
+                          "transition-colors",
+                          isActive ? "text-accent" : "text-secondary group-hover:text-primary",
+                        )}
+                      />
+                    ) : IconComponent ? (
                       <IconComponent
                         className={cn(
                           "h-4 w-4 shrink-0 transition-colors",
                           isActive ? "text-accent" : "text-subtle group-hover:text-primary",
                         )}
                       />
-                    ) : (
-                      <img
-                        src={item.icon as string}
-                        alt=""
-                        className="h-4 w-4 shrink-0 rounded-[3px] object-contain"
-                      />
-                    )}
+                    ) : null}
                     <span className="min-w-0 flex-1 truncate">{item.label}</span>
                     {item.path === "/harness/cursor" && cursorHarness && (
                       <Badge
@@ -249,11 +268,11 @@ export function AppLayout() {
           onDismiss={openDismissAd}
         />
 
-        <div className="flex items-center justify-between gap-2 border-t border-border-subtle px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-t border-border-default px-3 py-2.5">
           <button
             type="button"
             onClick={() => navigate("/settings")}
-            className="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-secondary transition-colors hover:bg-hover hover:text-primary"
+            className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs text-secondary transition-colors hover:bg-hover hover:text-primary"
             title={t("端口设置")}
           >
             <span
@@ -276,7 +295,7 @@ export function AppLayout() {
                   appStore.selectTheme(isLight ? "default-dark" : "default-light")
                 }
               >
-                {isLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+                {isLight ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
               </Button>
             </Tooltip>
             <Tooltip content={t("刷新")} side="top">
@@ -287,7 +306,7 @@ export function AppLayout() {
                 disabled={busy}
                 onClick={() => void appStore.refresh()}
               >
-                <RefreshCw className={cn("h-3.5 w-3.5", busy && "animate-spin")} />
+                <RefreshCw className={cn("h-4 w-4", busy && "animate-spin")} />
               </Button>
             </Tooltip>
           </div>
@@ -313,7 +332,7 @@ export function AppLayout() {
         onConfirm={dismissAd}
       >
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="dismiss-ad-reason" className="text-xs font-medium text-secondary">
+          <label htmlFor="dismiss-ad-reason" className="text-[13px] font-medium text-secondary">
             {t("原因（可选）")}
           </label>
           <Textarea

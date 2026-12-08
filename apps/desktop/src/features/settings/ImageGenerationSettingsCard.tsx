@@ -220,6 +220,9 @@ export function ImageGenerationSettingsCard() {
               : model.display_name || model.model_id,
           description: model.model_id,
           group: modelProviderName(model),
+          modelId: model.model_id,
+          baseUrl: model.base_url,
+          type: model.type,
         })),
     [models],
   );

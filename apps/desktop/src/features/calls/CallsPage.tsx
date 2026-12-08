@@ -19,6 +19,7 @@ import {
   EmptyState,
   Input,
   Modal,
+  ModelLogo,
   ModelSelect,
   Select,
   notify,
@@ -124,6 +125,9 @@ export function CallsPage() {
           label: model.display_name,
           description: model.model_id,
           group: modelProviderName(model),
+          modelId: model.model_id,
+          baseUrl: model.base_url,
+          type: model.type,
         });
       }
     }
@@ -138,6 +142,10 @@ export function CallsPage() {
           call.route === "cursor_official"
             ? t("Cursor 官方")
             : formatProviderHost(call.provider_url),
+        modelId: call.model_id,
+        baseUrl: call.provider_url,
+        type: call.request_type,
+        route: call.route,
       });
     }
 
@@ -269,14 +277,14 @@ export function CallsPage() {
 
   const toolbar = (
     <div className="flex w-full flex-wrap items-center gap-2">
-      <div className="relative min-w-[220px] flex-1 max-w-[360px]">
+      <div className="relative min-w-[180px] flex-1 max-w-[320px]">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
         <Input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={t("搜索模型、Call ID、状态或错误信息...")}
           aria-label={t("搜索调用记录")}
-          className="h-8 pl-8 pr-7 text-xs"
+          className="h-8.5 pl-8 pr-7 text-[13px]"
         />
         {query && (
           <button
@@ -290,7 +298,7 @@ export function CallsPage() {
         )}
       </div>
 
-      <div className="w-[196px] shrink-0">
+      <div className="w-[188px] shrink-0">
         <ModelSelect
           value={selectedModel}
           onChange={setSelectedModel}
@@ -301,7 +309,7 @@ export function CallsPage() {
         />
       </div>
 
-      <div className="w-[126px] shrink-0">
+      <div className="w-[116px] shrink-0">
         <Select
           value={statusFilter}
           onValueChange={(next) => setStatusFilter(next as StatusFilter)}
@@ -311,7 +319,7 @@ export function CallsPage() {
         />
       </div>
 
-      <div className="w-[136px] shrink-0">
+      <div className="w-[126px] shrink-0">
         <Select
           value={routeFilter}
           onValueChange={(next) => setRouteFilter(next as RouteFilter)}
@@ -341,14 +349,16 @@ export function CallsPage() {
     >
       <div className="space-y-4">
         {!detailed && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/25 bg-accent-soft/45 px-4 py-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-              <div className="min-w-0 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-default bg-surface px-4 py-3.5 shadow-[var(--shadow-sm)]">
+            <div className="flex items-start gap-3 min-w-0">
+              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+                <Info className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 text-[13px]">
                 <div className="font-medium text-primary">
                   {t("当前处于精简记录模式")}
                 </div>
-                <p className="mt-0.5 text-secondary">
+                <p className="mt-0.5 text-xs text-secondary">
                   {t("仅记录耗时与 Token 指标。开启详细模式后，新调用将保存完整的请求头、请求体与响应流以供排查。")}
                 </p>
               </div>
@@ -356,15 +366,15 @@ export function CallsPage() {
             <div className="flex shrink-0 items-center gap-2">
               <Button
                 variant="primary"
-                size="xs"
+                size="sm"
                 loading={enablingDetailed}
                 onClick={() => void handleEnableDetailed()}
               >
                 {t("开启详细模式")}
               </Button>
               <Button
-                variant="ghost"
-                size="xs"
+                variant="default"
+                size="sm"
                 onClick={() => navigate("/settings")}
               >
                 <Settings className="h-3.5 w-3.5" />
@@ -397,6 +407,17 @@ export function CallsPage() {
         className="max-w-[1060px]"
         title={
           <div className="flex flex-wrap items-center gap-2">
+            {activeCall && (
+              <ModelLogo
+                modelId={activeCall.model_id}
+                displayName={activeCall.display_name}
+                baseUrl={activeCall.provider_url}
+                type={activeCall.request_type}
+                route={activeCall.route}
+                size="sm"
+                framed
+              />
+            )}
             <span className="truncate">{activeCall?.display_name ?? t("调用详情")}</span>
             {activeStatusMeta && (
               <Badge variant={activeStatusMeta.variant} size="sm">

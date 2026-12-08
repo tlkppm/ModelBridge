@@ -21,10 +21,10 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
     <input
       ref={ref}
       className={cn(
-        "h-9 w-full rounded-lg border bg-muted px-3 text-[13px] text-primary placeholder:text-subtle transition-colors outline-none",
+        "h-9.5 w-full rounded-lg border bg-muted px-3 text-[13.5px] text-primary placeholder:text-subtle transition-colors outline-none",
         "border-border-default hover:border-border-strong focus:border-accent focus:ring-2 focus:ring-accent/25",
         "disabled:cursor-not-allowed disabled:opacity-50",
-        mono && "font-mono text-xs",
+        mono && "font-mono text-[12.5px]",
         invalid && "border-danger focus:border-danger focus:ring-danger/25",
         className,
       )}
@@ -81,10 +81,10 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
     <textarea
       ref={ref}
       className={cn(
-        "w-full rounded-lg border bg-muted px-3 py-2 text-[13px] text-primary placeholder:text-subtle transition-colors outline-none resize-y",
+        "w-full rounded-lg border bg-muted px-3 py-2 text-[13.5px] text-primary placeholder:text-subtle transition-colors outline-none resize-y",
         "border-border-default hover:border-border-strong focus:border-accent focus:ring-2 focus:ring-accent/25",
         "disabled:cursor-not-allowed disabled:opacity-50",
-        mono && "font-mono text-xs",
+        mono && "font-mono text-[12.5px]",
         invalid && "border-danger focus:border-danger focus:ring-danger/25",
         className,
       )}
@@ -119,7 +119,7 @@ export function FormField({
       <div className="flex items-center justify-between gap-2">
         <label
           htmlFor={htmlFor}
-          className="text-xs font-medium text-secondary select-none flex items-center gap-1"
+          className="text-[13px] font-medium text-secondary select-none flex items-center gap-1"
         >
           <span>{label}</span>
           {required && <span className="text-danger">*</span>}

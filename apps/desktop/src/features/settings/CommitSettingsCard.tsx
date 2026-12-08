@@ -58,7 +58,9 @@ export function CommitSettingsCard() {
   }, [locale]);
 
   const modelOptions = useMemo(() => {
-    const options: ModelSelectOption[] = [{ value: "", label: t("直连"), group: "Cursor" }];
+    const options: ModelSelectOption[] = [
+      { value: "", label: t("直连"), group: "Cursor", brand: "cursor" },
+    ];
     const seen = new Set<string>();
     for (const model of models) {
       seen.add(model.model_hash);
@@ -70,6 +72,9 @@ export function CommitSettingsCard() {
             : model.display_name || model.model_id,
         description: model.model_id,
         group: modelProviderName(model),
+        modelId: model.model_id,
+        baseUrl: model.base_url,
+        type: model.type,
       });
     }
     for (const plugin of plugins) {
@@ -83,6 +88,7 @@ export function CommitSettingsCard() {
             label: model.displayName,
             description: model.modelId,
             group,
+            modelId: model.modelId,
           });
         }
       }

@@ -219,20 +219,20 @@ export function HomeMetrics({
         loading && "opacity-75",
       )}
     >
-      <Card className="flex flex-col justify-between gap-3 p-4 transition-colors hover:border-border-strong">
+      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-colors hover:border-border-strong">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-              <Activity className="h-3.5 w-3.5" />
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+              <Activity className="h-4 w-4" />
             </span>
-            <span className="truncate text-xs font-medium text-secondary">{t("LLM 调用")}</span>
+            <span className="truncate text-[13px] font-medium text-secondary">{t("LLM 调用")}</span>
           </div>
           <MetricTooltipIcon lines={callsTooltipLines} />
         </div>
 
         <div className="flex items-baseline justify-between gap-2">
           <div
-            className="text-2xl font-semibold tracking-tight text-primary"
+            className="text-[28px] font-semibold leading-none tracking-tight text-primary tabular-nums"
             title={formatInteger(data.llmCalls)}
           >
             {formatCompactInteger(data.llmCalls)}
@@ -244,7 +244,7 @@ export function HomeMetrics({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 text-xs text-secondary tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3 text-xs text-secondary tabular-nums">
           <span>
             {t("成功 {successful} / 异常 {failed}", {
               successful: formatCompactInteger(data.successfulCalls),
@@ -259,20 +259,20 @@ export function HomeMetrics({
         </div>
       </Card>
 
-      <Card className="flex flex-col justify-between gap-3 p-4 transition-colors hover:border-border-strong">
+      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-colors hover:border-border-strong">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-              <Coins className="h-3.5 w-3.5" />
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+              <Coins className="h-4 w-4" />
             </span>
-            <span className="truncate text-xs font-medium text-secondary">{t("Token 消耗")}</span>
+            <span className="truncate text-[13px] font-medium text-secondary">{t("Token 消耗")}</span>
           </div>
           <MetricTooltipIcon lines={tokensTooltipLines} />
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <div
-            className="text-2xl font-semibold tracking-tight text-primary"
+            className="text-[28px] font-semibold leading-none tracking-tight text-primary tabular-nums"
             title={formatInteger(data.tokenUsage)}
           >
             {formatCompactInteger(data.tokenUsage)}
@@ -294,7 +294,7 @@ export function HomeMetrics({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border-subtle pt-2.5 text-[11px] text-secondary tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border-subtle pt-3 text-xs text-secondary tabular-nums">
           <span title={formatInteger(inputTokens)}>
             {t("输入")} {formatCompactInteger(inputTokens)}
           </span>
@@ -307,13 +307,13 @@ export function HomeMetrics({
         </div>
       </Card>
 
-      <Card className="flex flex-col justify-between gap-3 p-4 transition-colors hover:border-border-strong">
+      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-colors hover:border-border-strong">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-warning-soft text-warning">
-              <CircleDollarSign className="h-3.5 w-3.5" />
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-warning-soft text-warning">
+              <CircleDollarSign className="h-4 w-4" />
             </span>
-            <span className="truncate text-xs font-medium text-secondary">{t("价值估算")}</span>
+            <span className="truncate text-[13px] font-medium text-secondary">{t("价值估算")}</span>
           </div>
           <Popover
             open={costPopoverOpen}
@@ -333,10 +333,10 @@ export function HomeMetrics({
                 onMouseEnter={openCostHover}
                 onMouseLeave={scheduleCostHoverClose}
                 className={cn(
-                  "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                  "inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                   costPopoverOpen
                     ? "bg-active text-accent"
-                    : "text-subtle hover:bg-hover hover:text-primary",
+                    : "text-secondary hover:bg-hover hover:text-primary",
                 )}
               >
                 <span>{t("明细")}</span>
@@ -356,13 +356,13 @@ export function HomeMetrics({
                 <div className="text-xs font-semibold text-primary">
                   {t("按配置的 Token 价格估算。")}
                 </div>
-                <div className="text-[11px] text-secondary">
+                <div className="text-xs text-secondary">
                   {t("缓存统计策略：默认口径（{rate}）", {
                     rate: formatRate(defaultCacheHitRate),
                   })}
                 </div>
               </div>
-              <div className="space-y-1.5 border-y border-border-subtle py-2.5 text-[11px] text-primary tabular-nums">
+              <div className="space-y-1.5 border-y border-border-subtle py-2.5 text-xs text-primary tabular-nums">
                 {costFormulaRows.map((row) => (
                   <div key={row.key} className="flex items-start gap-2 leading-relaxed">
                     <span
@@ -375,7 +375,7 @@ export function HomeMetrics({
               </div>
               <div className="flex items-center justify-between text-xs font-semibold text-primary tabular-nums">
                 <span>{t("合计：{cost}", { cost: formatUSD(totalCost) })}</span>
-                <span className="font-normal text-[11px] text-secondary">
+                <span className="font-normal text-xs text-secondary">
                   {t("缓存读写 {cost}", { cost: formatUSD(cacheCost) })}
                 </span>
               </div>
@@ -384,43 +384,43 @@ export function HomeMetrics({
         </div>
 
         <div
-          className="text-2xl font-semibold tracking-tight text-primary"
+          className="text-[28px] font-semibold leading-none tracking-tight text-primary tabular-nums"
           title={formatUSD(totalCost)}
         >
           {formatUSD(totalCost)}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2.5 text-xs text-secondary tabular-nums">
+        <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-3 text-xs text-secondary tabular-nums">
           <span>{t("缓存读写 {cost}", { cost: formatUSD(cacheCost) })}</span>
-          <span className="text-[11px] text-subtle">
+          <span className="text-xs text-subtle">
             {t("提示词 {tokens}", { tokens: formatCompactInteger(data.promptTokens) })}
           </span>
         </div>
       </Card>
 
-      <Card className="flex flex-col justify-between gap-2 p-4 transition-colors hover:border-border-strong">
+      <Card className="flex flex-col justify-between gap-2.5 p-5 transition-colors hover:border-border-strong">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-success-soft text-success">
-              <Gauge className="h-3.5 w-3.5" />
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-success-soft text-success">
+              <Gauge className="h-4 w-4" />
             </span>
-            <span className="truncate text-xs font-medium text-secondary">{t("缓存命中率")}</span>
+            <span className="truncate text-[13px] font-medium text-secondary">{t("缓存命中率")}</span>
           </div>
           <MetricTooltipIcon lines={cacheTooltipLines} />
         </div>
 
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1.5">
-            <div className="text-xl font-semibold tracking-tight text-primary">
+            <div className="text-[24px] font-semibold leading-none tracking-tight text-primary tabular-nums">
               {formatRate(defaultCacheHitRate)}
             </div>
-            <div className="truncate text-[11px] text-secondary tabular-nums">
+            <div className="truncate text-xs text-secondary tabular-nums">
               {t("默认 {defaultRate} / 计入创建 {reuseRate}", {
                 defaultRate: formatRate(defaultCacheHitRate),
                 reuseRate: formatRate(cacheReuseRate),
               })}
             </div>
-            <div className="truncate text-[11px] text-subtle tabular-nums">
+            <div className="truncate text-xs text-subtle tabular-nums">
               {t("缓存读取：{tokens}", { tokens: formatCompactInteger(data.cacheReadTokens) })}
             </div>
           </div>

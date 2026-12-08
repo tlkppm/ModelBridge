@@ -49,10 +49,10 @@ export function Select({
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
         className={cn(
-          "inline-flex w-full items-center justify-between gap-2 rounded-lg border border-border-default bg-muted px-3 text-primary transition-colors outline-none",
+          "inline-flex w-full items-center justify-between gap-2 rounded-lg border border-border-default bg-elevated px-3 text-primary transition-colors outline-none",
           "hover:border-border-strong focus:border-accent focus:ring-2 focus:ring-accent/25",
           "disabled:cursor-not-allowed disabled:opacity-50",
-          size === "sm" ? "h-8 text-xs" : "h-9 text-[13px]",
+          size === "sm" ? "h-8.5 text-[13px]" : "h-9.5 text-[13.5px]",
           className,
         )}
       >
@@ -74,7 +74,7 @@ export function Select({
                 value={encodeValue(option.value)}
                 disabled={option.disabled}
                 className={cn(
-                  "relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg py-1.5 pl-3 pr-8 text-[13px] outline-none transition-colors",
+                  "relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg py-2 pl-3 pr-8 text-[13px] outline-none transition-colors",
                   "data-[highlighted]:bg-hover data-[state=checked]:text-accent data-[state=checked]:font-medium",
                   "data-[disabled]:pointer-events-none data-[disabled]:opacity-45",
                 )}
@@ -82,7 +82,7 @@ export function Select({
                 <div className="flex flex-col min-w-0">
                   <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
                   {option.description && (
-                    <span className="text-[11px] text-subtle truncate">{option.description}</span>
+                    <span className="text-xs text-subtle truncate">{option.description}</span>
                   )}
                 </div>
                 <SelectPrimitive.ItemIndicator className="absolute right-2.5 flex items-center text-accent">

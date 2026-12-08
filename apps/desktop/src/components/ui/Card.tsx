@@ -47,19 +47,19 @@ export function SectionCard({
         className,
       )}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-5 py-3.5">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-5 py-4">
+        <div className="flex items-center gap-3 min-w-0">
           {icon && (
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-muted text-secondary">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-elevated text-secondary">
               {icon}
             </div>
           )}
           <div className="min-w-0">
-            <h2 className="text-[13.5px] font-semibold leading-5 text-primary truncate">
+            <h2 className="text-[14.5px] font-semibold leading-5 text-primary truncate">
               {title}
             </h2>
             {description && (
-              <p className="mt-0.5 text-xs text-secondary">{description}</p>
+              <p className="mt-0.5 text-[12.5px] text-secondary">{description}</p>
             )}
           </div>
         </div>

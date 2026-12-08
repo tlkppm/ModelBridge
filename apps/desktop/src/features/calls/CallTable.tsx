@@ -18,6 +18,7 @@ import {
   Card,
   DataTable,
   EmptyState,
+  ModelLogo,
   Pagination,
   Tooltip,
   type DataTableColumn,
@@ -93,22 +94,23 @@ export function CallTable({
       {
         key: "created_at",
         title: t("时间"),
-        width: "148px",
+        width: "118px",
+        className: "whitespace-nowrap",
         render: (call) => (
           <Tooltip
             content={
-              <div className="space-y-1 font-mono text-[11px]">
+              <div className="space-y-1 font-mono text-xs">
                 <div>{formatFullTime(call.created_at_ms)}</div>
                 <div className="text-secondary">Call ID: {call.call_id}</div>
               </div>
             }
           >
             <div className="min-w-0 tabular-nums">
-              <div className="text-xs font-medium text-primary">
+              <div className="text-[13px] font-medium text-primary">
                 {formatCompactTime(call.created_at_ms)}
               </div>
-              <div className="mt-0.5 truncate font-mono text-[11px] text-subtle">
-                #{call.provider_call_index} {shortenId(call.call_id, 6, 4)}
+              <div className="mt-0.5 truncate font-mono text-[11.5px] text-subtle">
+                #{call.provider_call_index} {shortenId(call.call_id, 4, 4)}
               </div>
             </div>
           </Tooltip>
@@ -118,40 +120,55 @@ export function CallTable({
         key: "model",
         title: t("模型与路由"),
         render: (call) => (
-          <div className="min-w-[200px] max-w-[340px]">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="truncate font-medium text-primary" title={call.display_name}>
-                {call.display_name}
-              </span>
-              {call.fast && (
-                <Badge variant="warning" size="sm" className="shrink-0">
-                  <Zap className="h-2.5 w-2.5" />
-                  <span>Fast</span>
+          <div className="flex min-w-[196px] max-w-[340px] items-center gap-2.5">
+            <ModelLogo
+              modelId={call.model_id}
+              displayName={call.display_name}
+              baseUrl={call.provider_url}
+              type={call.request_type}
+              route={call.route}
+              size="sm"
+              framed
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="truncate text-[13.5px] font-medium text-primary"
+                  title={call.display_name}
+                >
+                  {call.display_name}
+                </span>
+                {call.fast && (
+                  <Badge variant="warning" size="sm" className="shrink-0">
+                    <Zap className="h-2.5 w-2.5" />
+                    <span>Fast</span>
+                  </Badge>
+                )}
+                {call.reasoning_effort && (
+                  <Badge variant="outline" size="sm" className="shrink-0">
+                    {call.reasoning_effort}
+                  </Badge>
+                )}
+              </div>
+              <div className="mt-1 flex items-center gap-1.5 min-w-0">
+                <Badge
+                  variant={call.route === "cursor_official" ? "warning" : "accent"}
+                  size="sm"
+                  className="shrink-0"
+                >
+                  {formatRouteLabel(call.route)}
                 </Badge>
-              )}
-              {call.reasoning_effort && (
-                <Badge variant="outline" size="sm" className="shrink-0">
-                  {call.reasoning_effort}
-                </Badge>
-              )}
-            </div>
-            <div className="mt-1 flex items-center gap-1.5 min-w-0">
-              <Badge
-                variant={call.route === "cursor_official" ? "warning" : "accent"}
-                size="sm"
-                className="shrink-0"
-              >
-                {formatRouteLabel(call.route)}
-              </Badge>
-              <Badge variant="neutral" size="sm" className="shrink-0">
-                {formatProtocolLabel(call.request_type)}
-              </Badge>
-              <span
-                className="truncate font-mono text-[11px] text-subtle"
-                title={call.model_id}
-              >
-                {call.model_id}
-              </span>
+                <span className="shrink-0 text-[11.5px] text-secondary">
+                  {formatProtocolLabel(call.request_type)}
+                </span>
+                <span className="text-subtle">/</span>
+                <span
+                  className="truncate font-mono text-[11.5px] text-subtle"
+                  title={call.model_id}
+                >
+                  {call.model_id}
+                </span>
+              </div>
             </div>
           </div>
         ),
@@ -159,14 +176,15 @@ export function CallTable({
       {
         key: "status",
         title: t("状态"),
-        width: "168px",
+        width: "132px",
+        className: "whitespace-nowrap",
         render: (call) => {
           const statusMeta = getCallStatusMeta(call.status);
           const hasError = Boolean(call.error_kind || call.error_message);
           const errorSummary = call.error_kind ?? call.error_message;
           const badgeGroup = (
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1.5">
                 <Badge variant={statusMeta.variant} size="sm">
                   <StatusIcon kind={statusMeta.kind} />
                   <span>{statusMeta.label}</span>
@@ -178,11 +196,11 @@ export function CallTable({
                 )}
               </div>
               {hasError && errorSummary ? (
-                <div className="mt-1 truncate text-[11px] text-danger">
+                <div className="mt-1 max-w-[130px] truncate text-[11.5px] text-danger">
                   {errorSummary}
                 </div>
               ) : call.finish_reason ? (
-                <div className="mt-1 truncate font-mono text-[11px] text-subtle">
+                <div className="mt-1 max-w-[130px] truncate font-mono text-[11.5px] text-subtle">
                   {call.finish_reason}
                 </div>
               ) : null}
@@ -194,7 +212,7 @@ export function CallTable({
           return (
             <Tooltip
               content={
-                <div className="max-w-xs space-y-1 text-[11px]">
+                <div className="max-w-xs space-y-1 text-xs">
                   <div className="font-semibold text-danger">
                     {call.error_kind ?? t("调用失败")}
                     {call.http_status != null ? ` (HTTP ${call.http_status})` : ""}
@@ -217,13 +235,14 @@ export function CallTable({
         key: "latency",
         title: t("延迟"),
         align: "right",
-        width: "136px",
+        width: "112px",
+        className: "whitespace-nowrap",
         render: (call) => {
           const firstLatency = firstLatencyLabel(call);
           return (
             <Tooltip
               content={
-                <div className="space-y-0.5 font-mono text-[11px] tabular-nums">
+                <div className="space-y-0.5 font-mono text-xs tabular-nums">
                   <div>{t("排队")}: {formatExactMs(call.queue_ms)}</div>
                   <div>TTFB: {formatExactMs(call.ttfb_ms)}</div>
                   <div>TTFR: {formatExactMs(call.ttfr_ms)}</div>
@@ -232,11 +251,11 @@ export function CallTable({
                 </div>
               }
             >
-              <div className="text-right tabular-nums">
+              <div className="text-right tabular-nums whitespace-nowrap">
                 <div className="font-medium text-primary">
                   {formatDuration(call.duration_ms)}
                 </div>
-                <div className="mt-0.5 text-[11px] text-subtle">
+                <div className="mt-0.5 text-[11.5px] text-subtle">
                   {firstLatency
                     ? `${firstLatency.tag} ${formatDuration(firstLatency.value)}`
                     : "-"}
@@ -250,14 +269,15 @@ export function CallTable({
         key: "usage",
         title: t("Token 与费用"),
         align: "right",
-        width: "184px",
+        width: "152px",
+        className: "whitespace-nowrap",
         render: (call) => {
           const tokens = summarizeCallTokens(call, pricing);
           if (!tokens.hasTokens) {
             return (
-              <div className="text-right tabular-nums">
+              <div className="text-right tabular-nums whitespace-nowrap">
                 <div className="text-subtle">-</div>
-                <div className="mt-0.5 text-[11px] text-subtle">
+                <div className="mt-0.5 text-[11.5px] text-subtle">
                   {t("消息 {messages} | 工具 {tools}", {
                     messages: call.message_count,
                     tools: call.tool_count,
@@ -270,7 +290,7 @@ export function CallTable({
           return (
             <Tooltip
               content={
-                <div className="space-y-0.5 font-mono text-[11px] tabular-nums">
+                <div className="space-y-0.5 font-mono text-xs tabular-nums">
                   <div>{t("总计")}: {formatInteger(tokens.totalTokens)}</div>
                   <div>{t("输入")}: {formatInteger(tokens.promptTokens)}</div>
                   <div>{t("输出")}: {formatInteger(tokens.outputTokens)}</div>
@@ -287,21 +307,21 @@ export function CallTable({
                 </div>
               }
             >
-              <div className="text-right tabular-nums">
+              <div className="text-right tabular-nums whitespace-nowrap">
                 <div className="flex items-center justify-end gap-1.5">
                   <span className="font-medium text-primary">
                     {formatCompactInteger(tokens.totalTokens)}
                   </span>
-                  <span className="text-[11px] font-medium text-accent">
+                  <span className="text-xs font-medium text-accent">
                     {formatUsd(tokens.totalCost)}
                   </span>
                 </div>
-                <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[11px] text-subtle">
+                <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[11.5px] text-subtle">
                   <span>
                     {formatCompactInteger(tokens.promptTokens)} / {formatCompactInteger(tokens.outputTokens)}
                   </span>
                   {tokens.cacheHitRate != null && (
-                    <Badge variant="success" size="sm" className="px-1.5 py-0 text-[10px]">
+                    <Badge variant="success" size="sm" className="px-1.5 py-0 text-[10.5px]">
                       {t("缓存 {rate}", { rate: formatPercent(tokens.cacheHitRate) })}
                     </Badge>
                   )}
@@ -315,7 +335,8 @@ export function CallTable({
         key: "detailed",
         title: t("记录"),
         align: "center",
-        width: "80px",
+        width: "70px",
+        className: "whitespace-nowrap",
         render: (call) => (
           <Tooltip
             content={
@@ -337,7 +358,8 @@ export function CallTable({
         key: "actions",
         title: t("操作"),
         align: "right",
-        width: "88px",
+        width: "76px",
+        className: "whitespace-nowrap",
         render: (call) => (
           <div
             className="flex items-center justify-end gap-1"

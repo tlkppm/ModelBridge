@@ -5,6 +5,7 @@ import {
   Button,
   DataTable,
   EmptyState,
+  ModelLogo,
   SectionCard,
   Tabs,
   TabsContent,
@@ -23,6 +24,10 @@ interface BreakdownRow {
   label: string;
   subtitle: string | null;
   modelHash: string | null;
+  modelId: string | null;
+  providerUrl: string | null;
+  requestType: string | null;
+  route: string | null;
   latestCallId: string;
   calls: number;
   failed: number;
@@ -86,6 +91,10 @@ function buildBreakdownRows(
     label: string;
     subtitle: string | null;
     modelHash: string | null;
+    modelId: string | null;
+    providerUrl: string | null;
+    requestType: string | null;
+    route: string | null;
   },
 ): BreakdownRow[] {
   const grouped = new Map<string, Omit<BreakdownRow, "share">>();
@@ -115,6 +124,10 @@ function buildBreakdownRows(
         label: info.label,
         subtitle: info.subtitle,
         modelHash: info.modelHash,
+        modelId: info.modelId,
+        providerUrl: info.providerUrl,
+        requestType: info.requestType,
+        route: info.route,
         latestCallId: call.call_id,
         calls: 1,
         failed,
@@ -165,6 +178,10 @@ export function OverviewBreakdown({
         label,
         subtitle: call.model_id && call.model_id !== label ? call.model_id : null,
         modelHash: call.model_hash,
+        modelId: call.model_id,
+        providerUrl: call.provider_url,
+        requestType: call.request_type,
+        route: call.route,
       };
     });
   }, [calls, pricing, selectedProvider]);
@@ -180,6 +197,10 @@ export function OverviewBreakdown({
         label: host,
         subtitle: call.provider_url && call.provider_url !== host ? call.provider_url : call.provider_type || null,
         modelHash: null,
+        modelId: null,
+        providerUrl: call.provider_url,
+        requestType: call.request_type,
+        route: call.route,
       };
     });
   }, [calls, pricing, selectedModel]);
@@ -195,23 +216,42 @@ export function OverviewBreakdown({
       label: call.conversation_id || t("未知"),
       subtitle: call.display_name || call.model_id || null,
       modelHash: null,
+      modelId: call.model_id,
+      providerUrl: call.provider_url,
+      requestType: call.request_type,
+      route: call.route,
     }));
   }, [calls, pricing, selectedModel, selectedProvider]);
 
-  const buildColumns = (dimensionLabel: string, activeSelectedKey: string | null): DataTableColumn<BreakdownRow>[] => [
+  const buildColumns = (
+    dimensionLabel: string,
+    activeSelectedKey: string | null,
+    showLogo: boolean,
+  ): DataTableColumn<BreakdownRow>[] => [
     {
       key: "name",
       title: dimensionLabel,
       render: (row) => {
         const isSelected = activeSelectedKey !== null && row.key === activeSelectedKey;
         return (
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {showLogo && (
+              <ModelLogo
+                modelId={row.modelId}
+                displayName={row.modelId ? row.label : null}
+                baseUrl={row.providerUrl}
+                type={row.requestType}
+                route={row.route}
+                size="sm"
+                framed
+              />
+            )}
             <div className="min-w-0 flex-1">
               <div className="truncate font-medium text-primary" title={row.label}>
                 {row.label}
               </div>
               {row.subtitle && (
-                <div className="truncate font-mono text-[11px] text-subtle" title={row.subtitle}>
+                <div className="truncate font-mono text-xs text-subtle" title={row.subtitle}>
                   {row.subtitle}
                 </div>
               )}
@@ -294,14 +334,14 @@ export function OverviewBreakdown({
   ];
 
   const modelColumns = useMemo(
-    () => buildColumns(t("模型"), selectedModel || null),
+    () => buildColumns(t("模型"), selectedModel || null, true),
     [selectedModel],
   );
   const providerColumns = useMemo(
-    () => buildColumns(t("供应商"), selectedProvider || null),
+    () => buildColumns(t("供应商"), selectedProvider || null, true),
     [selectedProvider],
   );
-  const sessionColumns = useMemo(() => buildColumns(t("会话"), null), []);
+  const sessionColumns = useMemo(() => buildColumns(t("会话"), null, true), []);
 
   const hasFilter = Boolean(selectedModel || selectedProvider);
   const emptyNode = (

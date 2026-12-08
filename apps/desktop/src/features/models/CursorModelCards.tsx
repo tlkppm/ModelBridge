@@ -13,16 +13,16 @@ import {
   Pencil,
   Play,
   Settings2,
-  Sparkles,
   Square,
   Trash2,
 } from "lucide-react";
 import type { Model, PluginModelDescriptor, ProviderConnection } from "../../shared/api";
-import { modelPresets, presetEndpoint, trimTrailingSlash } from "../../shared/utils/modelPresets";
+import { trimTrailingSlash } from "../../shared/utils/modelPresets";
 import { modelProviderName } from "../../shared/utils/modelProvider";
 import { cn } from "../../shared/lib/cn";
 import {
   Badge,
+  BrandIcon,
   Button,
   Card,
   DropdownMenu,
@@ -30,6 +30,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  ModelLogo,
   Tooltip,
 } from "../../components/ui";
 import { CursorModelTestResult, type CursorModelTestState } from "./CursorModelTestResult";
@@ -203,8 +204,8 @@ export function CursorModelCards(props: CursorModelCardsProps) {
 }
 
 function groupIcon(kind: CursorModelGroup["kind"]) {
-  if (kind === "anthropic") return <Sparkles className="h-4 w-4 text-warning" />;
-  if (kind === "openai") return <Cpu className="h-4 w-4 text-accent" />;
+  if (kind === "anthropic") return <BrandIcon brand="claude" size="sm" />;
+  if (kind === "openai") return <BrandIcon brand="openai" size="sm" />;
   return <Building2 className="h-4 w-4 text-secondary" />;
 }
 
@@ -372,17 +373,23 @@ function ModelListRow({
   onDelete: () => void;
   onGroupSettings?: () => void;
 }) {
-  const presetIcon = findPresetIcon(model);
   const maxOutput = maxOutputTokens(model);
   const fullAddress = resolvedEndpointUrl(model);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-hover/35">
+    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-hover/40">
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <ModelAvatar type={model.type} iconSrc={presetIcon} />
+        <ModelLogo
+          modelId={model.model_id}
+          displayName={model.display_name}
+          baseUrl={model.base_url}
+          type={model.type}
+          size="md"
+          framed
+        />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="truncate text-[13px] font-semibold text-primary">
+            <span className="truncate text-[14px] font-semibold text-primary">
               {model.display_name}
             </span>
             <Badge variant={model.type === "anthropic" ? "warning" : "accent"}>
@@ -464,13 +471,21 @@ function PluginModelRow({
   onTest: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-hover/35">
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] font-semibold text-primary">
-          {model.displayName}
-        </div>
-        <div className="mt-0.5 truncate font-mono text-[11.5px] text-secondary">
-          {model.modelId}
+    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-hover/40">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <ModelLogo
+          modelId={model.modelId}
+          displayName={model.displayName}
+          size="sm"
+          framed
+        />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[14px] font-semibold text-primary">
+            {model.displayName}
+          </div>
+          <div className="mt-0.5 truncate font-mono text-xs text-secondary">
+            {model.modelId}
+          </div>
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
@@ -571,7 +586,6 @@ function ModelGrid({
       {models.map((model) => {
         const result = testResults.get(model.model_hash);
         const testing = testingModelHashes.has(model.model_hash);
-        const presetIcon = findPresetIcon(model);
         const maxOutput = maxOutputTokens(model);
         const providerLabel = modelProviderName(model);
         const linkedProviderName = model.provider_id
@@ -587,13 +601,13 @@ function ModelGrid({
             data-model-hash={model.model_hash}
             data-sortable-card="true"
             className={cn(
-              "group flex flex-col justify-between gap-3.5 p-4 transition-all duration-150",
+              "group flex flex-col justify-between gap-4 p-4.5 transition-all duration-150",
               "hover:border-border-strong",
             )}
           >
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <div className="space-y-3.5">
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
                   {sortableEnabled && (
                     <Tooltip content={t("拖动排序")}>
                       <button
@@ -602,22 +616,29 @@ function ModelGrid({
                         disabled={disabled}
                         aria-label={t("拖动排序")}
                         onClick={(event) => event.stopPropagation()}
-                        className="-ml-1 mt-0.5 flex h-7 w-5 shrink-0 cursor-grab items-center justify-center rounded text-subtle/70 transition-colors hover:bg-hover hover:text-primary active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40"
+                        className="-ml-1.5 flex h-7 w-5 shrink-0 cursor-grab items-center justify-center rounded text-subtle transition-colors hover:bg-hover hover:text-primary active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <GripVertical className="h-3.5 w-3.5" />
                       </button>
                     </Tooltip>
                   )}
-                  <ModelAvatar type={model.type} iconSrc={presetIcon} />
+                  <ModelLogo
+                    modelId={model.model_id}
+                    displayName={model.display_name}
+                    baseUrl={model.base_url}
+                    type={model.type}
+                    size="md"
+                    framed
+                  />
                   <div className="min-w-0 flex-1">
                     <div
-                      className="truncate text-[14px] font-semibold leading-5 text-primary"
+                      className="truncate text-[15px] font-semibold leading-snug text-primary"
                       title={model.display_name}
                     >
                       {model.display_name}
                     </div>
                     <div
-                      className="mt-0.5 truncate font-mono text-[11.5px] text-secondary"
+                      className="mt-0.5 truncate font-mono text-xs text-secondary"
                       title={model.model_id}
                     >
                       {model.model_id}
@@ -642,9 +663,9 @@ function ModelGrid({
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <Tooltip content={fullAddress} align="start" className="max-w-sm break-all font-mono text-[11px]">
-                  <div className="flex items-center gap-1.5 rounded-lg bg-muted/60 px-2.5 py-1.5 text-[11.5px] text-secondary">
+              <div className="space-y-2.5">
+                <Tooltip content={fullAddress} align="start" className="max-w-sm break-all font-mono text-xs">
+                  <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-muted px-3 py-2 text-xs text-secondary">
                     <Globe className="h-3.5 w-3.5 shrink-0 text-subtle" />
                     <span className="truncate font-mono">{compactAddress(model)}</span>
                   </div>
@@ -653,13 +674,13 @@ function ModelGrid({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {linkedProviderName && (
                     <Badge variant="outline">
-                      <Link2 className="h-2.5 w-2.5 text-accent" />
+                      <Link2 className="h-3 w-3 text-accent" />
                       <span className="max-w-[120px] truncate">{linkedProviderName}</span>
                     </Badge>
                   )}
                   {model.group_name?.trim() && model.group_name.trim() !== linkedProviderName && (
                     <Badge variant="neutral">
-                      <Building2 className="h-2.5 w-2.5" />
+                      <Building2 className="h-3 w-3" />
                       <span className="max-w-[120px] truncate">{model.group_name.trim()}</span>
                     </Badge>
                   )}
@@ -684,9 +705,9 @@ function ModelGrid({
               <CursorModelTestResult state={result} testing={testing} />
 
               <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-3">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <Button
-                    variant={testing ? "danger-ghost" : "secondary"}
+                    variant={testing ? "danger-ghost" : "default"}
                     size="xs"
                     disabled={disabled && !testing}
                     onClick={() => onTest(model)}
@@ -744,40 +765,6 @@ function ModelGrid({
       })}
     </div>
   );
-}
-
-function ModelAvatar({ type, iconSrc }: { type: Model["type"]; iconSrc: string | null }) {
-  return (
-    <div
-      className={cn(
-        "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border",
-        iconSrc
-          ? "border-border-subtle bg-muted/80"
-          : type === "anthropic"
-            ? "border-warning/25 bg-warning-soft text-warning"
-            : "border-accent/25 bg-accent-soft text-accent",
-      )}
-    >
-      {iconSrc ? (
-        <img src={iconSrc} alt="" className="h-4 w-4 rounded-sm object-contain" />
-      ) : type === "anthropic" ? (
-        <Sparkles className="h-4 w-4" />
-      ) : (
-        <Cpu className="h-4 w-4" />
-      )}
-    </div>
-  );
-}
-
-function findPresetIcon(model: Model): string | null {
-  const normalized = trimTrailingSlash(model.base_url.trim());
-  if (!normalized) return null;
-  const preset = modelPresets.find(
-    (candidate) =>
-      trimTrailingSlash(presetEndpoint(candidate, "openai").baseUrl) === normalized ||
-      trimTrailingSlash(presetEndpoint(candidate, "anthropic").baseUrl) === normalized,
-  );
-  return preset?.icon ?? null;
 }
 
 function maxOutputTokens(model: Model): number | null {

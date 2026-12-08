@@ -101,10 +101,10 @@ export function OverviewTimeRangeFilter({
             aria-pressed={value === preset.value}
             onClick={() => onSelect(preset.value)}
             className={cn(
-              "h-7 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+              "h-8 rounded-md border px-3 text-[13px] font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
               value === preset.value
-                ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
-                : "text-secondary hover:text-primary",
+                ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
+                : "border-transparent text-secondary hover:text-primary",
             )}
           >
             {preset.label}
@@ -117,10 +117,10 @@ export function OverviewTimeRangeFilter({
               type="button"
               aria-pressed={value === "custom"}
               className={cn(
-                "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                "inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                 value === "custom"
-                  ? "bg-surface text-primary shadow-[var(--shadow-sm)]"
-                  : "text-secondary hover:text-primary",
+                  ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
+                  : "border-transparent text-secondary hover:text-primary",
               )}
             >
               <CalendarRange className="h-3.5 w-3.5" />
@@ -200,7 +200,7 @@ export function OverviewTimeRangeFilter({
         options={modelOptions}
         emptyOptionLabel={t("全部模型")}
         ariaLabel={t("模型")}
-        className="w-[188px]"
+        className="w-[216px]"
       />
     </div>
   );

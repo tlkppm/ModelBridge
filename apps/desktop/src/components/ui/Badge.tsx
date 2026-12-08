@@ -7,7 +7,7 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
-        neutral: "bg-muted text-secondary border-border-subtle",
+        neutral: "bg-elevated/85 text-secondary border-border-default",
         accent: "bg-accent-soft text-accent border-accent/25",
         success: "bg-success-soft text-success border-success/25",
         warning: "bg-warning-soft text-warning border-warning/25",
@@ -15,7 +15,7 @@ const badgeVariants = cva(
         outline: "bg-transparent text-secondary border-border-default",
       },
       size: {
-        sm: "px-2 py-0.5 text-[11px] leading-4",
+        sm: "px-2 py-0.5 text-[11.5px] leading-4",
         md: "px-2.5 py-0.5 text-xs leading-5",
       },
     },

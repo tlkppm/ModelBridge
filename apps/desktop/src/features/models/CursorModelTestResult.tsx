@@ -51,11 +51,11 @@ export function CursorModelTestResult({
     return (
       <div
         className={cn(
-          "flex items-center gap-2 rounded-lg border border-border-subtle bg-muted/70 px-3 py-2 text-xs text-subtle",
+          "flex items-center gap-2 rounded-lg border border-border-subtle bg-muted px-3 py-2 text-xs text-secondary",
           className,
         )}
       >
-        <Activity className="h-3.5 w-3.5 shrink-0" />
+        <Activity className="h-3.5 w-3.5 shrink-0 text-subtle" />
         <span className="truncate">{t("未测试")}</span>
       </div>
     );

@@ -24,6 +24,7 @@ import {
   FormField,
   Input,
   JsonEditor,
+  ModelLogo,
   SecretInput,
   Select,
   Switch,
@@ -433,7 +434,15 @@ export function CursorModelEditor({
       <EditorSection
         title={t("模型信息")}
         description={t("配置发送给上游的模型标识以及 Cursor 中展示的名称、分组和备注")}
-        icon={<Cpu className="h-3.5 w-3.5" />}
+        icon={
+          <ModelLogo
+            modelId={draft.model.model_id}
+            displayName={draft.model.display_name}
+            baseUrl={draft.model.base_url}
+            type={draft.model.type}
+            size="sm"
+          />
+        }
       >
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <FormField

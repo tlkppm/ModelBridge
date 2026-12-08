@@ -5,9 +5,9 @@ import { cn } from "../shared/lib/cn";
 import { appStore, useAppStore } from "../shared/store/appStore";
 
 const maxWidthClass = {
-  lg: "max-w-[960px]",
-  xl: "max-w-[1200px]",
-  "2xl": "max-w-[1440px]",
+  lg: "max-w-[980px]",
+  xl: "max-w-[1240px]",
+  "2xl": "max-w-[1480px]",
   full: "max-w-none",
 };
 
@@ -42,18 +42,18 @@ export function PageShell({
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-canvas">
-      <header className="flex shrink-0 flex-col border-b border-border-subtle bg-surface/65 backdrop-blur-sm">
-        <div className="flex min-h-[56px] flex-wrap items-center justify-between gap-3 px-6 py-3">
+      <header className="flex shrink-0 flex-col border-b border-border-default bg-sidebar/80 backdrop-blur-sm">
+        <div className="flex min-h-[60px] flex-wrap items-center justify-between gap-3 px-6 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
-                <h1 className="truncate text-[17px] font-semibold tracking-tight text-primary">
+                <h1 className="truncate text-[19px] font-semibold tracking-tight text-primary">
                   {title}
                 </h1>
                 {badge}
               </div>
               {description && (
-                <p className="mt-0.5 truncate text-xs text-secondary">{description}</p>
+                <p className="mt-0.5 truncate text-[13px] text-secondary">{description}</p>
               )}
             </div>
           </div>
@@ -68,7 +68,7 @@ export function PageShell({
                   disabled={busy}
                   onClick={onRefresh ?? (() => void appStore.refresh())}
                 >
-                  <RefreshCw className={cn("h-3.5 w-3.5", busy && "animate-spin")} />
+                  <RefreshCw className={cn("h-4 w-4", busy && "animate-spin")} />
                 </Button>
               </Tooltip>
             )}

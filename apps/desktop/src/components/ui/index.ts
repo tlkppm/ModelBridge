@@ -24,6 +24,15 @@ export {
   type TextareaProps,
 } from "./Input";
 export { formatStructuredText, JsonEditor, type JsonEditorProps } from "./JsonEditor";
+export {
+  BrandIcon,
+  ModelLogo,
+  resolveModelBrand,
+  type BrandIconProps,
+  type ModelBrandKey,
+  type ModelLogoProps,
+  type ResolveModelBrandInput,
+} from "./ModelLogo";
 export { ModelSelect, type ModelSelectOption, type ModelSelectProps } from "./ModelSelect";
 export { Pagination, type PaginationProps } from "./Pagination";
 export { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "./Popover";

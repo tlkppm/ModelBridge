@@ -292,6 +292,9 @@ export function HomePage() {
         label: model.display_name,
         description: model.model_id,
         group: modelProviderName(model),
+        modelId: model.model_id,
+        baseUrl: model.base_url,
+        type: model.type,
       })),
       ...plugins.flatMap((plugin) =>
         plugin.providers.flatMap((provider) =>
@@ -303,6 +306,7 @@ export function HomePage() {
                   label: model.displayName,
                   description: model.modelId,
                   group: pluginText(provider.displayName, locale) || model.pluginName,
+                  modelId: model.modelId,
                 }))
             : [],
         ),

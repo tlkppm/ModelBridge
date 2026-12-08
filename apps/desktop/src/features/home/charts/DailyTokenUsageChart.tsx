@@ -156,12 +156,10 @@ export function DailyTokenUsageChart({
   );
 
   const option = useMemo<EChartsCoreOption>(() => {
-    const emptySlotColor = theme.isLight ? "rgba(15, 23, 42, 0.04)" : "rgba(148, 163, 184, 0.07)";
     const axisPointerShadow = theme.isLight
       ? "rgba(15, 23, 42, 0.05)"
-      : "rgba(148, 163, 184, 0.08)";
+      : "rgba(255, 255, 255, 0.05)";
     const axisMaximum = maximumTotal > 0 ? undefined : 100;
-    const placeholderValue = maximumTotal > 0 ? maximumTotal : 100;
     const lastActiveKey = activeKeys[activeKeys.length - 1] ?? null;
 
     const topSeriesIndexPerBucket = data.map((bucket) => {
@@ -178,8 +176,7 @@ export function DailyTokenUsageChart({
         name: meta.label,
         type: "bar",
         stack: "tokens",
-        barMaxWidth: 20,
-        barGap: isLast ? "-100%" : undefined,
+        barMaxWidth: 24,
         emphasis: { focus: "series" },
         blur: { itemStyle: { opacity: 0.22 } },
         itemStyle: { color: meta.color },
@@ -276,8 +273,8 @@ export function DailyTokenUsageChart({
             data[index]
               ? formatAxisLabel(data[index].bucketStartMs, granularity, data.length, multiYear)
               : "",
-          color: theme.textMuted,
-          fontSize: 11,
+          color: theme.textSecondary,
+          fontSize: 12,
           fontFamily: theme.fontMono,
           margin: 10,
         },
@@ -293,30 +290,17 @@ export function DailyTokenUsageChart({
           lineStyle: {
             color: theme.borderSubtle,
             width: 1,
-            type: "solid",
+            type: "dashed",
           },
         },
         axisLabel: {
-          color: theme.textMuted,
-          fontSize: 11,
+          color: theme.textSecondary,
+          fontSize: 12,
           fontFamily: theme.fontMono,
           formatter: (value: number) => formatCompactInteger(value),
         },
       },
-      series: [
-        {
-          name: t("无用量"),
-          type: "bar",
-          stack: "empty-placeholder",
-          data: bucketTotals.map((total) => (total === 0 ? placeholderValue : 0)),
-          barMaxWidth: 20,
-          silent: true,
-          z: 0,
-          itemStyle: { color: emptySlotColor, borderRadius: [3, 3, 0, 0] },
-          emphasis: { disabled: true },
-        },
-        ...stackedSeries,
-      ],
+      series: stackedSeries,
     };
   }, [
     activeKeys,
@@ -359,7 +343,7 @@ export function DailyTokenUsageChart({
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                   active
-                    ? "border-border-default bg-muted/80 text-primary hover:border-border-strong"
+                    ? "border-border-default bg-elevated text-primary hover:border-border-strong"
                     : "border-border-subtle bg-transparent text-subtle opacity-55 hover:opacity-80",
                 )}
               >
@@ -380,7 +364,7 @@ export function DailyTokenUsageChart({
     >
       <div
         className={cn(
-          "relative h-[248px] w-full transition-opacity duration-150",
+          "relative h-[272px] w-full transition-opacity duration-150",
           loading && "opacity-65",
         )}
       >

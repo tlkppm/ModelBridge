@@ -40,7 +40,7 @@ export function DataTable<Row>({
 }: DataTableProps<Row>) {
   if (rows.length === 0) {
     return (
-      <div className={cn("py-10 text-center text-xs text-subtle", className)}>
+      <div className={cn("py-10 text-center text-[13px] text-subtle", className)}>
         {empty ?? t("暂无数据")}
       </div>
     );
@@ -50,14 +50,14 @@ export function DataTable<Row>({
     <div className={cn("w-full overflow-x-auto", className)}>
       <table className="w-full border-collapse text-left">
         <thead>
-          <tr className="border-b border-border-subtle bg-muted/50">
+          <tr className="border-b border-border-default bg-muted/70">
             {columns.map((column) => (
               <th
                 key={column.key}
                 style={column.width ? { width: column.width } : undefined}
                 className={cn(
-                  "whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-subtle",
-                  compact ? "px-3 py-2" : "px-4 py-2.5",
+                  "whitespace-nowrap text-xs font-semibold text-secondary",
+                  compact ? "px-3 py-2.5" : "px-4 py-3",
                   alignClass[column.align ?? "left"],
                   column.headerClassName,
                 )}
@@ -85,8 +85,8 @@ export function DataTable<Row>({
                   <td
                     key={column.key}
                     className={cn(
-                      "align-middle text-xs text-primary",
-                      compact ? "px-3 py-2" : "px-4 py-2.5",
+                      "align-middle text-[13px] text-primary",
+                      compact ? "px-3 py-2.5" : "px-4 py-3",
                       alignClass[column.align ?? "left"],
                       column.className,
                     )}
