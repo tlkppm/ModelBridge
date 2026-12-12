@@ -8,6 +8,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  SegmentedGroup,
   type ModelSelectOption,
 } from "../../../components/ui";
 import { cn } from "../../../shared/lib/cn";
@@ -93,43 +94,31 @@ export function OverviewTimeRangeFilter({
 
   return (
     <div className="flex flex-wrap items-center gap-2" aria-label={t("概览时间范围")}>
-      <div className="inline-flex items-center gap-0.5 rounded-lg border border-border-default bg-muted p-0.5">
+      <SegmentedGroup activeKey={value} ariaLabel={t("概览时间范围")}>
         {presets.map((preset) => (
           <button
             key={preset.value}
             type="button"
             aria-pressed={value === preset.value}
             onClick={() => onSelect(preset.value)}
-            className={cn(
-              "h-8 rounded-md border px-3 text-[13px] font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
-              value === preset.value
-                ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
-                : "border-transparent text-secondary hover:text-primary",
-            )}
+            className="tab gap-1.5 whitespace-nowrap text-[13px] font-medium"
           >
             {preset.label}
           </button>
         ))}
 
-        <Popover open={customOpen} onOpenChange={onCustomOpenChange}>
+        <Popover align="end" sideOffset={8} open={customOpen} onOpenChange={onCustomOpenChange}>
           <PopoverTrigger asChild>
             <button
               type="button"
               aria-pressed={value === "custom"}
-              className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
-                value === "custom"
-                  ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
-                  : "border-transparent text-secondary hover:text-primary",
-              )}
+              className="tab gap-1.5 whitespace-nowrap text-[13px] font-medium"
             >
               <CalendarRange className="h-3.5 w-3.5" />
               <span>{t("自定义")}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent
-            align="end"
-            sideOffset={8}
             aria-label={t("自定义概览筛选")}
             className="w-[332px] max-w-[calc(100vw-32px)] space-y-3.5 p-4"
           >
@@ -143,10 +132,10 @@ export function OverviewTimeRangeFilter({
                     aria-pressed={value === "custom" && quick === preset.value}
                     onClick={() => onQuickSelect(preset.value)}
                     className={cn(
-                      "rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                      "rounded-[10px] px-2.5 py-1.5 text-xs font-medium transition-colors outline-none",
                       value === "custom" && quick === preset.value
-                        ? "border-accent/40 bg-active text-accent"
-                        : "border-border-subtle bg-muted text-secondary hover:border-border-default hover:text-primary",
+                        ? "bg-[var(--fabric-selected)] text-[var(--fabric-on-selected)] shadow-[var(--fabric-slide-edge)]"
+                        : "bg-[var(--fabric-raised)] text-secondary hover:bg-[var(--fabric-raised-hi)] hover:text-primary",
                     )}
                   >
                     {preset.label}
@@ -155,7 +144,7 @@ export function OverviewTimeRangeFilter({
               </div>
             </div>
 
-            <div className="space-y-2.5 border-t border-border-subtle pt-3">
+            <div className="space-y-2.5 border-t border-[var(--fabric-hairline)] pt-3">
               <FormField label={t("开始时间")} error={startError} hint={startHint}>
                 <Input
                   type="text"
@@ -181,7 +170,7 @@ export function OverviewTimeRangeFilter({
               </FormField>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-border-subtle pt-3">
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--fabric-hairline)] pt-3">
               <Button variant="ghost" size="xs" onClick={() => onCustomOpenChange(false)}>
                 {t("取消")}
               </Button>
@@ -191,7 +180,7 @@ export function OverviewTimeRangeFilter({
             </div>
           </PopoverContent>
         </Popover>
-      </div>
+      </SegmentedGroup>
 
       <ModelSelect
         size="sm"

@@ -71,7 +71,7 @@ const DARK_SERIES_PALETTE: ChartSeriesPalette = {
 };
 
 const LIGHT_HEATMAP_LEVELS = [
-  "#eef2f7",
+  "#efefef",
   "#bbf7d0",
   "#4ade80",
   "#16a34a",
@@ -79,11 +79,11 @@ const LIGHT_HEATMAP_LEVELS = [
 ] as const;
 
 const DARK_HEATMAP_LEVELS = [
-  "#262a34",
-  "#13432f",
+  "#242424",
+  "#14452f",
   "#15803d",
   "#22c55e",
-  "#4ade80",
+  "#74d39b",
 ] as const;
 
 function readCssVar(styles: CSSStyleDeclaration, name: string, fallback: string): string {
@@ -98,32 +98,32 @@ export function readChartTheme(): ChartTheme {
 
   return {
     isLight,
-    canvas: readCssVar(styles, "--bg-canvas", isLight ? "#f6f7f9" : "#141519"),
-    surface: readCssVar(styles, "--bg-surface", isLight ? "#ffffff" : "#1d2026"),
-    elevated: readCssVar(styles, "--bg-elevated", isLight ? "#ffffff" : "#282c36"),
-    muted: readCssVar(styles, "--bg-muted", isLight ? "#f1f3f6" : "#101114"),
+    canvas: readCssVar(styles, "--bg-canvas", isLight ? "#f7f7f7" : "#111111"),
+    surface: readCssVar(styles, "--bg-surface", isLight ? "#ffffff" : "#1c1c1c"),
+    elevated: readCssVar(styles, "--bg-elevated", isLight ? "#ffffff" : "#242424"),
+    muted: readCssVar(styles, "--bg-muted", isLight ? "#f2f2f2" : "#161616"),
     borderSubtle: readCssVar(
       styles,
       "--border-subtle",
-      isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.08)",
+      isLight ? "#ededed" : "rgb(255 255 255 / 0.06)",
     ),
     borderDefault: readCssVar(
       styles,
       "--border-default",
-      isLight ? "rgba(15, 23, 42, 0.13)" : "rgba(255, 255, 255, 0.13)",
+      isLight ? "#e4e4e4" : "rgb(255 255 255 / 0.1)",
     ),
     borderStrong: readCssVar(
       styles,
       "--border-strong",
-      isLight ? "rgba(15, 23, 42, 0.24)" : "rgba(255, 255, 255, 0.24)",
+      isLight ? "#c8c8c8" : "rgb(255 255 255 / 0.18)",
     ),
-    textPrimary: readCssVar(styles, "--text-primary", isLight ? "#111827" : "#f5f6f8"),
-    textSecondary: readCssVar(styles, "--text-secondary", isLight ? "#4b5563" : "#b9c0cc"),
-    textMuted: readCssVar(styles, "--text-muted", isLight ? "#6b7280" : "#8b93a3"),
-    accent: readCssVar(styles, "--accent", isLight ? "#2563eb" : "#4c8dff"),
-    success: readCssVar(styles, "--success", isLight ? "#059669" : "#34d399"),
-    warning: readCssVar(styles, "--warning", isLight ? "#d97706" : "#fbbf24"),
-    danger: readCssVar(styles, "--danger", isLight ? "#dc2626" : "#f87171"),
+    textPrimary: readCssVar(styles, "--text-primary", isLight ? "#1e1e1e" : "#e4e4e4"),
+    textSecondary: readCssVar(styles, "--text-secondary", isLight ? "rgb(30 30 30 / 0.6)" : "rgb(224 224 224 / 0.66)"),
+    textMuted: readCssVar(styles, "--text-muted", isLight ? "rgb(30 30 30 / 0.42)" : "rgb(224 224 224 / 0.42)"),
+    accent: readCssVar(styles, "--accent", isLight ? "#1e1e1e" : "#e4e4e4"),
+    success: readCssVar(styles, "--success", isLight ? "#16a34a" : "#74d39b"),
+    warning: readCssVar(styles, "--warning", isLight ? "#b45309" : "#eab308"),
+    danger: readCssVar(styles, "--danger", isLight ? "#e7000b" : "#ff7a7a"),
     shadowMd: readCssVar(
       styles,
       "--shadow-md",

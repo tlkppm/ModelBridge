@@ -37,14 +37,16 @@ impl From<&str> for ProviderFailure {
 
 impl ProviderFailure {
     pub fn plain(message: impl Into<String>) -> Self {
-        Self {
+        let mut failure = Self {
             message: message.into(),
             status: None,
             error_type: None,
             code: None,
             param: None,
             retryable: true,
-        }
+        };
+        failure.retryable = failure.allows_retry();
+        failure
     }
 
     pub fn http(label: &str, status: u16, body: &str) -> Self {
@@ -76,14 +78,76 @@ impl ProviderFailure {
     }
 
     pub fn allows_retry(&self) -> bool {
-        if self.code.as_deref() == Some("invalid_value")
-            || self.error_type.as_deref() == Some("image_generation_user_error")
-            || self.error_type.as_deref() == Some("invalid_request_error")
+        if self
+            .error_type
+            .as_deref()
+            .is_some_and(is_non_retryable_marker)
+            || self.code.as_deref().is_some_and(is_non_retryable_marker)
+            || has_non_retryable_message(&self.message)
         {
             return false;
         }
         !matches!(self.status, Some(status) if (400..500).contains(&status) && !matches!(status, 408 | 425 | 429))
     }
+}
+
+fn is_non_retryable_marker(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    matches!(
+        normalized.as_str(),
+        "invalid_value"
+            | "image_generation_user_error"
+            | "invalid_request_error"
+            | "invalid_prompt"
+            | "prompt_invalid"
+            | "content_filter"
+            | "content_policy"
+            | "content_policy_violation"
+            | "safety_filter"
+            | "safety_violation"
+            | "moderation_blocked"
+            | "blocked_by_policy"
+            | "policy_violation"
+            | "unsupported_country_region_territory"
+            | "unsupported_region"
+            | "region_restriction"
+            | "geographic_restriction"
+            | "insufficient_quota"
+            | "quota_exceeded"
+            | "quota_exhausted"
+            | "billing_hard_limit_reached"
+            | "billing_not_active"
+            | "account_deactivated"
+            | "usage_limit_reached"
+            | "monthly_limit_exceeded"
+    )
+}
+
+fn has_non_retryable_message(message: &str) -> bool {
+    let normalized = message.to_ascii_lowercase();
+    [
+        "this content was flagged for possible cybersecurity risk",
+        "invalid prompt:",
+        "user location is not supported",
+        "you have no credits remaining",
+        "content policy",
+        "content-policy",
+        "content safety",
+        "safety filter",
+        "safety policy",
+        "blocked by policy",
+        "content was blocked",
+        "not available in your region",
+        "not available in your country",
+        "unsupported country",
+        "exceeded your current quota",
+        "insufficient quota",
+        "quota exhausted",
+        "billing hard limit",
+        "usage limit reached",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
 }
 
 struct ErrorFields {
@@ -165,6 +229,20 @@ impl Error {
     pub fn provider(message: String) -> Self {
         Self::Provider(ProviderFailure::plain(message))
     }
+
+    pub(crate) fn is_cursor_cancellation(message: &str) -> bool {
+        let message = message.trim();
+        message.eq_ignore_ascii_case("canceled") || message.eq_ignore_ascii_case("cancelled")
+    }
+
+    pub(crate) fn cursor(message: impl Into<String>, wrap: impl FnOnce(String) -> String) -> Self {
+        let message = message.into();
+        if Self::is_cursor_cancellation(&message) {
+            Self::Cancelled
+        } else {
+            Self::Protocol(wrap(message))
+        }
+    }
 }
 
 impl IntoResponse for Error {
@@ -197,5 +275,61 @@ impl IntoResponse for Error {
             Json(serde_json::json!({ "code": code, "message": self.to_string() })),
         )
             .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, ProviderFailure};
+
+    #[test]
+    fn permanent_rejections_do_not_retry_identical_requests() {
+        for message in [
+            "This content was flagged for possible cybersecurity risk.",
+            "agy bridge: agy failed: Invalid prompt: prompt rejected",
+            "User location is not supported for the API use.",
+            "You have no credits remaining.",
+        ] {
+            let failure = ProviderFailure::event("provider", message, &serde_json::json!({}));
+            assert!(!failure.retryable, "{message}");
+        }
+        for code in [
+            "insufficient_quota",
+            "usage_limit_reached",
+            "content_policy_violation",
+        ] {
+            let body = serde_json::json!({"error": {"code": code}});
+            assert!(!ProviderFailure::http("provider", 429, &body.to_string()).retryable);
+            assert!(!ProviderFailure::event("provider", "rejected", &body).retryable);
+            let event = serde_json::json!({"response": {"error": {"type": code}}});
+            assert!(!ProviderFailure::event("provider", "rejected", &event).retryable);
+        }
+    }
+
+    #[test]
+    fn temporary_failures_remain_retryable() {
+        for status in [408, 425, 429, 500, 503] {
+            assert!(ProviderFailure::http("provider", status, "service busy").retryable);
+        }
+        let event = serde_json::json!({"error": {"type": "overloaded_error"}});
+        assert!(ProviderFailure::event("provider", "overloaded", &event).retryable);
+        assert!(ProviderFailure::plain("stream disconnected").retryable);
+    }
+
+    #[test]
+    fn cursor_error_classifies_only_pure_cancellations() {
+        assert!(matches!(Error::cursor("Canceled", |m| m), Error::Cancelled));
+        assert!(matches!(
+            Error::cursor(" cancelled ", |m| m),
+            Error::Cancelled
+        ));
+        assert!(matches!(
+            Error::cursor("write failed: Canceled", |m| format!("KV SET: {m}")),
+            Error::Protocol(message) if message == "KV SET: write failed: Canceled"
+        ));
+        assert!(matches!(
+            Error::cursor("timeout", |m| m),
+            Error::Protocol(message) if message == "timeout"
+        ));
     }
 }

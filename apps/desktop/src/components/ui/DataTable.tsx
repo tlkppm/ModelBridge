@@ -47,16 +47,16 @@ export function DataTable<Row>({
   }
 
   return (
-    <div className={cn("w-full overflow-x-auto", className)}>
-      <table className="w-full border-collapse text-left">
+    <div className={cn("fui fui-data-table w-full overflow-x-auto", className)}>
+      <table className="dt__table">
         <thead>
-          <tr className="border-b border-border-default bg-muted/70">
+          <tr>
             {columns.map((column) => (
               <th
                 key={column.key}
                 style={column.width ? { width: column.width } : undefined}
                 className={cn(
-                  "whitespace-nowrap text-xs font-semibold text-secondary",
+                  "whitespace-nowrap font-medium",
                   compact ? "px-3 py-2.5" : "px-4 py-3",
                   alignClass[column.align ?? "left"],
                   column.headerClassName,
@@ -67,18 +67,19 @@ export function DataTable<Row>({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-border-subtle">
+        <tbody>
           {rows.map((row, index) => {
             const key = rowKey(row, index);
             const selected = selectedRowKey != null && selectedRowKey === key;
             return (
               <tr
                 key={key}
+                data-clickable={onRowClick ? "true" : undefined}
+                data-selected={selected ? "true" : undefined}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
                 className={cn(
                   "transition-colors",
-                  onRowClick && "cursor-pointer hover:bg-hover/65",
-                  selected && "bg-active",
+                  onRowClick && "cursor-pointer",
                 )}
               >
                 {columns.map((column) => (

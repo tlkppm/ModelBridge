@@ -38,6 +38,6 @@ export { Pagination, type PaginationProps } from "./Pagination";
 export { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "./Popover";
 export { Select, type SelectOption, type SelectProps } from "./Select";
 export { Switch, type SwitchProps } from "./Switch";
-export { Tabs, TabsContent, TabsList, TabsTrigger } from "./Tabs";
+export { SegmentedGroup, Tabs, TabsContent, TabsList, TabsTrigger } from "./Tabs";
 export { AppToaster, notify } from "./Toast";
 export { Tooltip, TooltipProvider, type TooltipProps } from "./Tooltip";

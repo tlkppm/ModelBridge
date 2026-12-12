@@ -90,26 +90,31 @@ export function AppLayout() {
   useEffect(() => {
     let disposed = false;
     let pending = false;
-    let lastRequestedAt = 0;
+    let nextRequestAt = 0;
+    let retryDelay = 60_000;
     setAds(loadCachedAds());
     setActiveAd(null);
 
     const refreshAds = () => {
       const now = Date.now();
-      if (pending || now - lastRequestedAt < 10_000) return;
+      if (disposed || pending || now < nextRequestAt) return;
       pending = true;
-      lastRequestedAt = now;
+      nextRequestAt = now + 10_000;
       void api
         .ads(dismissedAdIdsRef.current, locale)
         .then((runtime) => {
-          saveCachedAds(runtime.slots);
           if (disposed) return;
+          retryDelay = 60_000;
+          saveCachedAds(runtime.slots);
           setAds(runtime.slots);
           setActiveAd((current) =>
             current ? (runtime.slots.find((ad) => ad.id === current.id) ?? null) : null,
           );
         })
-        .catch(() => {})
+        .catch(() => {
+          nextRequestAt = Date.now() + retryDelay;
+          retryDelay = Math.min(retryDelay * 2, 30 * 60_000);
+        })
         .finally(() => {
           pending = false;
         });
@@ -179,8 +184,8 @@ export function AppLayout() {
   const isLight = theme === "default-light";
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-canvas">
-      <aside className="flex w-[228px] shrink-0 flex-col border-r border-border-default bg-sidebar">
+    <div className="flex h-full w-full overflow-hidden bg-[var(--fabric-page)]">
+      <aside className="flex w-[228px] shrink-0 flex-col border-r border-[var(--fabric-hairline)] bg-[var(--fabric-surface)]">
         <nav
           className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-3.5"
           aria-label={t("主菜单")}
@@ -190,7 +195,7 @@ export function AppLayout() {
               return (
                 <div
                   key={`group-${item.label}`}
-                  className="mt-4 mb-1 px-2.5 text-[11.5px] font-semibold uppercase tracking-wider text-subtle first:mt-0"
+                  className="mt-4 mb-1 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-subtle first:mt-0"
                 >
                   {item.label}
                 </div>
@@ -204,35 +209,29 @@ export function AppLayout() {
                 end={item.path === "/"}
                 className={({ isActive }) =>
                   cn(
-                    "group relative flex h-10 items-center gap-2.5 rounded-lg border px-2.5 text-[13.5px] font-medium transition-colors",
+                    "group relative flex h-10 items-center gap-2.5 rounded-[11px] px-3 text-[13.5px] font-medium transition-colors",
                     isActive
-                      ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
-                      : "border-transparent text-secondary hover:bg-hover/70 hover:text-primary",
+                      ? "bg-[var(--fabric-selected)] text-[var(--fabric-on-selected)] shadow-[var(--fabric-slide-edge)]"
+                      : "text-secondary hover:bg-[var(--fabric-raised)] hover:text-primary",
                   )
                 }
               >
                 {({ isActive }) => (
                   <>
-                    {isActive && (
-                      <span
-                        className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-accent"
-                        aria-hidden="true"
-                      />
-                    )}
                     {item.brand ? (
                       <BrandIcon
                         brand={item.brand}
                         size="sm"
                         className={cn(
                           "transition-colors",
-                          isActive ? "text-accent" : "text-secondary group-hover:text-primary",
+                          isActive ? "text-current" : "text-secondary group-hover:text-primary",
                         )}
                       />
                     ) : IconComponent ? (
                       <IconComponent
                         className={cn(
                           "h-4 w-4 shrink-0 transition-colors",
-                          isActive ? "text-accent" : "text-subtle group-hover:text-primary",
+                          isActive ? "text-current" : "text-subtle group-hover:text-primary",
                         )}
                       />
                     ) : null}
@@ -247,7 +246,7 @@ export function AppLayout() {
                     )}
                     {item.path === "/settings" && availableVersion && (
                       <span
-                        className="h-2 w-2 shrink-0 rounded-full bg-accent"
+                        className="h-2 w-2 shrink-0 rounded-full bg-current opacity-80"
                         aria-hidden="true"
                       />
                     )}
@@ -268,11 +267,11 @@ export function AppLayout() {
           onDismiss={openDismissAd}
         />
 
-        <div className="flex items-center justify-between gap-2 border-t border-border-default px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--fabric-hairline)] px-3 py-2.5">
           <button
             type="button"
             onClick={() => navigate("/settings")}
-            className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs text-secondary transition-colors hover:bg-hover hover:text-primary"
+            className="flex min-w-0 items-center gap-2 rounded-[10px] px-2 py-1 text-xs text-secondary transition-colors hover:bg-[var(--fabric-raised)] hover:text-primary"
             title={t("端口设置")}
           >
             <span

@@ -41,8 +41,8 @@ export function PageShell({
   const { busy } = useAppStore();
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-canvas">
-      <header className="flex shrink-0 flex-col border-b border-border-default bg-sidebar/80 backdrop-blur-sm">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--fabric-page)]">
+      <header className="flex shrink-0 flex-col border-b border-[var(--fabric-hairline)] bg-[var(--fabric-page)]/90 backdrop-blur-sm">
         <div className="flex min-h-[60px] flex-wrap items-center justify-between gap-3 px-6 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <div className="min-w-0">
@@ -75,7 +75,7 @@ export function PageShell({
           </div>
         </div>
         {toolbar && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle px-6 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--fabric-hairline)] px-6 py-2.5">
             {toolbar}
           </div>
         )}

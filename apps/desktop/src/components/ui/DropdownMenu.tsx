@@ -1,61 +1,42 @@
-import type { ComponentPropsWithoutRef } from "react";
-import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
+import type { ComponentProps, ReactNode } from "react";
 import { cn } from "../../shared/lib/cn";
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "./Popover";
 
-export const DropdownMenu = DropdownMenuPrimitive.Root;
-export const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
-
-export function DropdownMenuContent({
-  className,
-  sideOffset = 6,
-  align = "end",
-  ...props
-}: ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>) {
+export function DropdownMenu({ children }: { children: ReactNode }) {
   return (
-    <DropdownMenuPrimitive.Portal>
-      <DropdownMenuPrimitive.Content
-        align={align}
-        sideOffset={sideOffset}
-        className={cn(
-          "z-[160] min-w-[168px] overflow-hidden rounded-xl border border-border-default bg-elevated p-1 text-primary shadow-[var(--shadow-md)] animate-ui-popover",
-          className,
-        )}
-        {...props}
-      />
-    </DropdownMenuPrimitive.Portal>
+    <Popover role="menu" align="end">
+      {children}
+    </Popover>
+  );
+}
+
+export const DropdownMenuTrigger = PopoverTrigger;
+
+export function DropdownMenuContent({ children }: { children: ReactNode }) {
+  return (
+    <PopoverContent portalClassName="fui-dropdown z-[160]" className="min-w-[168px] p-1.5">
+      {children}
+    </PopoverContent>
   );
 }
 
 export function DropdownMenuItem({
   className,
-  danger = false,
+  danger,
+  onSelect,
   ...props
-}: ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Item> & {
-  danger?: boolean;
-}) {
+}: Omit<ComponentProps<"button">, "onSelect"> & { danger?: boolean; onSelect: () => void }) {
   return (
-    <DropdownMenuPrimitive.Item
-      className={cn(
-        "flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs outline-none transition-colors",
-        "data-[disabled]:pointer-events-none data-[disabled]:opacity-45",
-        danger
-          ? "text-danger data-[highlighted]:bg-danger-soft"
-          : "text-primary data-[highlighted]:bg-hover",
-        className,
-      )}
+    <PopoverClose
+      role="menuitem"
+      data-danger={danger || undefined}
+      className={cn("dd__item w-full text-[13px] outline-none disabled:opacity-45", className)}
+      onClick={onSelect}
       {...props}
     />
   );
 }
 
-export function DropdownMenuSeparator({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Separator>) {
-  return (
-    <DropdownMenuPrimitive.Separator
-      className={cn("my-1 h-px bg-border-subtle", className)}
-      {...props}
-    />
-  );
+export function DropdownMenuSeparator() {
+  return <div role="separator" className="dd__sep" />;
 }

@@ -83,9 +83,7 @@ export function ModelSelect({
           disabled={disabled}
           aria-label={ariaLabel}
           className={cn(
-            "inline-flex w-full items-center justify-between gap-2 rounded-lg border border-border-default bg-elevated px-3 text-left transition-colors outline-none",
-            "hover:border-border-strong focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/25",
-            "disabled:cursor-not-allowed disabled:opacity-50",
+            "fui fui-select sel__trigger min-w-0 text-left disabled:cursor-not-allowed disabled:opacity-50",
             size === "sm" ? "h-8.5 text-[13px]" : "h-9.5 text-[13.5px]",
             className,
           )}
@@ -106,11 +104,14 @@ export function ModelSelect({
               {displayLabel}
             </span>
           </span>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle" />
+          <ChevronDown className={cn("sel__chevron h-3.5 w-3.5 shrink-0 text-subtle", open && "rotate-180 text-primary")} />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[320px] max-w-[calc(100vw-32px)] p-0 overflow-hidden">
-        <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2.5">
+      <PopoverContent
+        portalClassName="fui-select"
+        className="w-[320px] max-w-[calc(100vw-32px)] p-0 overflow-hidden"
+      >
+        <div className="flex items-center gap-2 border-b border-[var(--fabric-hairline)] px-3 py-2.5">
           <Search className="h-3.5 w-3.5 shrink-0 text-subtle" />
           <input
             value={query}
@@ -119,21 +120,22 @@ export function ModelSelect({
             className="w-full bg-transparent text-[13px] text-primary placeholder:text-subtle outline-none"
           />
         </div>
-        <div className="max-h-72 overflow-y-auto p-1">
+        <div className="max-h-72 overflow-y-auto p-1.5">
           {emptyOptionLabel && !query.trim() && (
             <button
               type="button"
+              aria-selected={value === ""}
               onClick={() => {
                 onChange("");
                 setOpen(false);
               }}
               className={cn(
-                "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors",
-                value === "" ? "bg-active text-primary font-medium" : "text-secondary hover:bg-hover hover:text-primary",
+                "sel__option w-full text-left text-[13px] outline-none",
+                value === "" && "bg-[var(--fabric-raised)] font-medium text-primary",
               )}
             >
               <span className="truncate">{emptyOptionLabel}</span>
-              {value === "" && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
+              {value === "" && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
             </button>
           )}
           {grouped.length === 0 ? (
@@ -152,13 +154,14 @@ export function ModelSelect({
                     <button
                       key={item.value}
                       type="button"
+                      aria-selected={active}
                       onClick={() => {
                         onChange(item.value);
                         setOpen(false);
                       }}
                       className={cn(
-                        "flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors",
-                        active ? "bg-active text-primary font-medium" : "text-primary hover:bg-hover",
+                        "sel__option h-auto w-full py-2 text-left text-[13px] outline-none",
+                        active && "bg-[var(--fabric-raised)] font-medium text-primary",
                       )}
                     >
                       <ModelLogo
@@ -178,7 +181,7 @@ export function ModelSelect({
                           </div>
                         )}
                       </div>
-                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
                     </button>
                   );
                 })}

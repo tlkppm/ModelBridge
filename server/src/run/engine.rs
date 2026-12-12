@@ -1048,6 +1048,7 @@ pub(super) async fn wait_for_state_ready(
     match result {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(RunOutcome::Failed(RunFailure::Client(error))),
+        Err(_) if cancellation.is_cancelled() => Err(RunOutcome::Cancelled),
         Err(_) => Err(client_failure()),
     }
 }
@@ -1066,5 +1067,36 @@ fn failure_message(failure: &RunFailure) -> String {
         | RunFailure::Store(message)
         | RunFailure::Client(message) => message.clone(),
         RunFailure::Provider(failure) => failure.message.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_commit_only_reclassifies_a_closed_channel() {
+        let cancellation = CancellationToken::new();
+        let (barrier, ready) = CommitBarrier::before_continue();
+        drop(barrier);
+        assert!(matches!(
+            wait_for_state_ready(ready, &cancellation).await,
+            Err(RunOutcome::Failed(RunFailure::Client(_)))
+        ));
+
+        cancellation.cancel();
+        let (barrier, ready) = CommitBarrier::before_continue();
+        drop(barrier);
+        assert!(matches!(
+            wait_for_state_ready(ready, &cancellation).await,
+            Err(RunOutcome::Cancelled)
+        ));
+
+        let (barrier, ready) = CommitBarrier::before_continue();
+        barrier.complete(Err("write failed".into()));
+        assert!(matches!(
+            wait_for_state_ready(ready, &cancellation).await,
+            Err(RunOutcome::Failed(RunFailure::Client(message))) if message == "write failed"
+        ));
     }
 }

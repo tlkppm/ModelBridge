@@ -337,6 +337,7 @@ export function SettingsPage() {
       onRefresh={() => void refreshAll()}
       toolbar={
         <Tabs
+          panelId="settings-panels"
           value={category}
           onValueChange={(next) => setCategory(next as SettingsCategory)}
         >
@@ -350,7 +351,7 @@ export function SettingsPage() {
         </Tabs>
       }
     >
-      <div className="space-y-8">
+      <div id="settings-panels" role="tabpanel" aria-label={t("系统设置")} className="space-y-8">
         {showNetwork && (
           <div className="space-y-4">
             {showGroupHeaders && (
@@ -544,40 +545,45 @@ export function SettingsPage() {
                       aria-pressed={selected}
                       onClick={() => appStore.selectTheme(id)}
                       className={cn(
-                        "group flex flex-col gap-3 rounded-xl border p-3 text-left transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
+                        "group flex flex-col gap-3 rounded-[var(--fabric-radius)] p-3 text-left transition-all outline-none",
                         selected
-                          ? "border-accent bg-accent-soft/45 ring-1 ring-accent/30"
-                          : "border-border-default bg-muted/35 hover:border-border-strong hover:bg-muted/70",
+                          ? "bg-[var(--fabric-raised)] shadow-[var(--fabric-edge),var(--fabric-ring)]"
+                          : "bg-[var(--fabric-surface)] shadow-[var(--fabric-edge)] hover:bg-[var(--fabric-raised)]",
                       )}
                     >
                       <div
                         aria-hidden="true"
                         className={cn(
-                          "flex h-20 w-full overflow-hidden rounded-lg border",
+                          "flex h-20 w-full overflow-hidden rounded-[10px] border",
                           dark
-                            ? "border-white/10 bg-[#0b0d12]"
-                            : "border-slate-900/10 bg-[#f5f7fa]",
+                            ? "border-white/10 bg-[#111111]"
+                            : "border-black/10 bg-[#f7f7f7]",
                         )}
                       >
                         <div
                           className={cn(
                             "flex w-12 shrink-0 flex-col gap-1.5 border-r p-2",
                             dark
-                              ? "border-white/10 bg-[#0f1218]"
-                              : "border-slate-900/10 bg-[#eef1f6]",
+                              ? "border-white/8 bg-[#161616]"
+                              : "border-black/8 bg-[#fbfbfb]",
                           )}
                         >
-                          <div className="h-2 w-6 rounded-sm bg-[#3b82f6]/80" />
                           <div
                             className={cn(
-                              "h-1.5 w-8 rounded-sm",
-                              dark ? "bg-white/15" : "bg-slate-900/15",
+                              "h-2 w-6 rounded-full",
+                              dark ? "bg-[#e4e4e4]" : "bg-[#1e1e1e]",
                             )}
                           />
                           <div
                             className={cn(
-                              "h-1.5 w-7 rounded-sm",
-                              dark ? "bg-white/10" : "bg-slate-900/10",
+                              "h-1.5 w-8 rounded-full",
+                              dark ? "bg-white/16" : "bg-black/14",
+                            )}
+                          />
+                          <div
+                            className={cn(
+                              "h-1.5 w-7 rounded-full",
+                              dark ? "bg-white/10" : "bg-black/8",
                             )}
                           />
                         </div>
@@ -585,27 +591,32 @@ export function SettingsPage() {
                           <div className="flex items-center justify-between">
                             <div
                               className={cn(
-                                "h-2 w-16 rounded-sm",
-                                dark ? "bg-white/25" : "bg-slate-900/20",
+                                "h-2 w-16 rounded-full",
+                                dark ? "bg-white/24" : "bg-black/20",
                               )}
                             />
-                            <div className="h-2.5 w-8 rounded-full bg-[#3b82f6]/80" />
+                            <div
+                              className={cn(
+                                "h-2.5 w-8 rounded-full",
+                                dark ? "bg-[#e4e4e4]" : "bg-[#1e1e1e]",
+                              )}
+                            />
                           </div>
                           <div className="grid flex-1 grid-cols-2 gap-1.5">
                             <div
                               className={cn(
-                                "rounded-md border",
+                                "rounded-[7px] border",
                                 dark
-                                  ? "border-white/10 bg-[#141821]"
-                                  : "border-slate-900/10 bg-white",
+                                  ? "border-white/8 bg-[#202020]"
+                                  : "border-black/8 bg-white",
                               )}
                             />
                             <div
                               className={cn(
-                                "rounded-md border",
+                                "rounded-[7px] border",
                                 dark
-                                  ? "border-white/10 bg-[#141821]"
-                                  : "border-slate-900/10 bg-white",
+                                  ? "border-white/8 bg-[#202020]"
+                                  : "border-black/8 bg-white",
                               )}
                             />
                           </div>
@@ -625,7 +636,7 @@ export function SettingsPage() {
                           className={cn(
                             "flex h-5 w-5 items-center justify-center rounded-full border transition-colors",
                             selected
-                              ? "border-accent bg-accent text-white"
+                              ? "border-accent bg-accent text-accent-foreground"
                               : "border-border-default bg-surface text-transparent",
                           )}
                         >

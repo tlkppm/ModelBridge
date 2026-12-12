@@ -19,12 +19,12 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center rounded-xl border border-dashed border-border-default bg-surface/50 px-6 py-12 text-center",
+        "flex flex-col items-center justify-center rounded-[var(--fabric-radius)] border border-dashed border-[var(--fabric-line)] bg-[var(--fabric-surface)] px-6 py-12 text-center",
         className,
       )}
     >
       {icon && (
-        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-muted text-secondary">
+        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[12px] bg-[var(--fabric-raised)] text-secondary shadow-[var(--fabric-edge)]">
           {icon}
         </div>
       )}

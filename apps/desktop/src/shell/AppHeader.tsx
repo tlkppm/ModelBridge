@@ -31,7 +31,7 @@ export function AppHeader({ platform, nativeDesktop }: AppHeaderProps) {
   }, []);
 
   return (
-    <header className="relative flex h-10 shrink-0 select-none items-center justify-between border-b border-border-default bg-sidebar px-3.5">
+    <header className="relative flex h-10 shrink-0 select-none items-center justify-between border-b border-[var(--fabric-hairline)] bg-[var(--fabric-surface)] px-3.5">
       <div className="absolute inset-0" data-tauri-drag-region aria-hidden="true" />
       <div className="relative z-10 flex items-center gap-2.5 pointer-events-none">
         {showMacTrafficLights && (
@@ -41,9 +41,9 @@ export function AppHeader({ platform, nativeDesktop }: AppHeaderProps) {
         )}
         {isNativeMac && <div className="w-[68px] shrink-0" aria-hidden="true" />}
         <div className="flex items-center gap-2" aria-label="ModelBridge">
-          <img src={appIcon} alt="" className="h-[18px] w-[18px] rounded-[4px]" />
+          <img src={appIcon} alt="" className="h-[18px] w-[18px] rounded-[5px]" />
           <span className="text-[13px] font-semibold tracking-tight text-primary">ModelBridge</span>
-          <span className="rounded-md border border-border-default bg-elevated px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-secondary tabular-nums">
+          <span className="rounded-full bg-[var(--fabric-raised)] px-2 py-0.5 font-mono text-[11px] font-medium leading-none text-secondary shadow-[var(--fabric-edge)] tabular-nums">
             v{version}
           </span>
         </div>

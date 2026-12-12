@@ -14,6 +14,6 @@ export function applyTheme(themeId: ThemeId) {
   const light = themeId === "default-light";
   document.documentElement.dataset.theme = themeId;
   document.documentElement.style.colorScheme = light ? "light" : "dark";
-  const background = light ? "#f6f7f9" : "#141519";
+  const background = light ? "#f7f7f7" : "#111111";
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", background);
 }

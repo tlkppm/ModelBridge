@@ -219,10 +219,10 @@ export function HomeMetrics({
         loading && "opacity-75",
       )}
     >
-      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-colors hover:border-border-strong">
+      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-shadow hover:shadow-[var(--fabric-edge),var(--shadow-sm)]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[var(--fabric-raised)] text-primary shadow-[var(--fabric-edge)]">
               <Activity className="h-4 w-4" />
             </span>
             <span className="truncate text-[13px] font-medium text-secondary">{t("LLM 调用")}</span>
@@ -259,10 +259,10 @@ export function HomeMetrics({
         </div>
       </Card>
 
-      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-colors hover:border-border-strong">
+      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-shadow hover:shadow-[var(--fabric-edge),var(--shadow-sm)]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[var(--fabric-raised)] text-primary shadow-[var(--fabric-edge)]">
               <Coins className="h-4 w-4" />
             </span>
             <span className="truncate text-[13px] font-medium text-secondary">{t("Token 消耗")}</span>
@@ -307,15 +307,18 @@ export function HomeMetrics({
         </div>
       </Card>
 
-      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-colors hover:border-border-strong">
+      <Card className="flex flex-col justify-between gap-3.5 p-5 transition-shadow hover:shadow-[var(--fabric-edge),var(--shadow-sm)]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-warning-soft text-warning">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-warning-soft text-warning">
               <CircleDollarSign className="h-4 w-4" />
             </span>
             <span className="truncate text-[13px] font-medium text-secondary">{t("价值估算")}</span>
           </div>
           <Popover
+            manual
+            align="end"
+            sideOffset={8}
             open={costPopoverOpen}
             onOpenChange={(next) => {
               if (!next) {
@@ -333,10 +336,10 @@ export function HomeMetrics({
                 onMouseEnter={openCostHover}
                 onMouseLeave={scheduleCostHoverClose}
                 className={cn(
-                  "inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                  "inline-flex h-6.5 items-center gap-1 rounded-[10px] px-2 text-xs font-medium transition-colors outline-none",
                   costPopoverOpen
-                    ? "bg-active text-accent"
-                    : "text-secondary hover:bg-hover hover:text-primary",
+                    ? "bg-[var(--fabric-selected)] text-[var(--fabric-on-selected)]"
+                    : "text-secondary hover:bg-[var(--fabric-raised)] hover:text-primary",
                 )}
               >
                 <span>{t("明细")}</span>
@@ -346,8 +349,7 @@ export function HomeMetrics({
               </button>
             </PopoverTrigger>
             <PopoverContent
-              align="end"
-              sideOffset={8}
+              preserveInputFocus
               onMouseEnter={openCostHover}
               onMouseLeave={scheduleCostHoverClose}
               className="w-[340px] max-w-[calc(100vw-32px)] space-y-2.5 p-3.5"
@@ -398,10 +400,10 @@ export function HomeMetrics({
         </div>
       </Card>
 
-      <Card className="flex flex-col justify-between gap-2.5 p-5 transition-colors hover:border-border-strong">
+      <Card className="flex flex-col justify-between gap-2.5 p-5 transition-shadow hover:shadow-[var(--fabric-edge),var(--shadow-sm)]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-success-soft text-success">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-success-soft text-success">
               <Gauge className="h-4 w-4" />
             </span>
             <span className="truncate text-[13px] font-medium text-secondary">{t("缓存命中率")}</span>

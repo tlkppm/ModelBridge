@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
-import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
-import { Check } from "lucide-react";
 import { cn } from "../../shared/lib/cn";
+import { Checkbox as FabricCheckbox } from "../fabricui/checkbox";
 
 export interface CheckboxProps {
   id?: string;
@@ -25,23 +24,15 @@ export function Checkbox({
   className,
 }: CheckboxProps) {
   const control = (
-    <CheckboxPrimitive.Root
+    <FabricCheckbox
       id={id}
+      size="sm"
       checked={checked}
-      onCheckedChange={(value) => onCheckedChange(value === true)}
+      onCheckedChange={onCheckedChange}
       disabled={disabled}
       aria-label={ariaLabel}
-      className={cn(
-        "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors outline-none",
-        "border-border-strong bg-muted focus-visible:ring-2 focus-visible:ring-accent/50",
-        "data-[state=checked]:border-accent data-[state=checked]:bg-accent data-[state=checked]:text-white",
-        "disabled:cursor-not-allowed disabled:opacity-45",
-      )}
-    >
-      <CheckboxPrimitive.Indicator className="flex items-center justify-center">
-        <Check className="h-3 w-3 stroke-[2.8]" />
-      </CheckboxPrimitive.Indicator>
-    </CheckboxPrimitive.Root>
+      className={cn("shrink-0", disabled && "opacity-50")}
+    />
   );
 
   if (!label && !description) {

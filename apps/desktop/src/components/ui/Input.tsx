@@ -7,6 +7,8 @@ import {
 } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { cn } from "../../shared/lib/cn";
+import { Field, FieldLabel, Input as FabricInput } from "../fabricui/input";
+import { Textarea as FabricTextarea } from "../fabricui/textarea";
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   mono?: boolean;
@@ -18,16 +20,10 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   ref,
 ) {
   return (
-    <input
+    <FabricInput
       ref={ref}
-      className={cn(
-        "h-9.5 w-full rounded-lg border bg-muted px-3 text-[13.5px] text-primary placeholder:text-subtle transition-colors outline-none",
-        "border-border-default hover:border-border-strong focus:border-accent focus:ring-2 focus:ring-accent/25",
-        "disabled:cursor-not-allowed disabled:opacity-50",
-        mono && "font-mono text-[12.5px]",
-        invalid && "border-danger focus:border-danger focus:ring-danger/25",
-        className,
-      )}
+      aria-invalid={invalid || undefined}
+      className={cn("w-full", mono && "font-mono text-[12.5px]", className)}
       {...props}
     />
   );
@@ -59,7 +55,7 @@ export const SecretInput = forwardRef<HTMLInputElement, SecretInputProps>(
           aria-label={toggleLabel}
           title={toggleLabel}
           onClick={() => setVisible((prev) => !prev)}
-          className="absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-primary disabled:pointer-events-none disabled:opacity-45"
+          className="absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-[10px] text-subtle transition-colors hover:bg-hover hover:text-primary disabled:pointer-events-none disabled:opacity-45"
         >
           {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
         </button>
@@ -78,16 +74,10 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
   ref,
 ) {
   return (
-    <textarea
+    <FabricTextarea
       ref={ref}
-      className={cn(
-        "w-full rounded-lg border bg-muted px-3 py-2 text-[13.5px] text-primary placeholder:text-subtle transition-colors outline-none resize-y",
-        "border-border-default hover:border-border-strong focus:border-accent focus:ring-2 focus:ring-accent/25",
-        "disabled:cursor-not-allowed disabled:opacity-50",
-        mono && "font-mono text-[12.5px]",
-        invalid && "border-danger focus:border-danger focus:ring-danger/25",
-        className,
-      )}
+      aria-invalid={invalid || undefined}
+      className={cn("w-full", mono && "font-mono text-[12.5px]", className)}
       {...props}
     />
   );
@@ -115,15 +105,15 @@ export function FormField({
   children,
 }: FormFieldProps) {
   return (
-    <div className={cn("flex flex-col gap-1.5 min-w-0", className)}>
+    <Field as="div" className={cn("min-w-0", className)}>
       <div className="flex items-center justify-between gap-2">
-        <label
+        <FieldLabel
           htmlFor={htmlFor}
           className="text-[13px] font-medium text-secondary select-none flex items-center gap-1"
         >
           <span>{label}</span>
           {required && <span className="text-danger">*</span>}
-        </label>
+        </FieldLabel>
         {action}
       </div>
       {children}
@@ -132,6 +122,6 @@ export function FormField({
       ) : hint ? (
         <p className="text-xs text-subtle leading-relaxed">{hint}</p>
       ) : null}
-    </div>
+    </Field>
   );
 }

@@ -25,7 +25,7 @@ export function Pagination({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle px-4 py-3 text-xs text-secondary",
+        "flex flex-wrap items-center justify-between gap-3 border-t border-[var(--fabric-hairline)] px-4 py-3 text-xs text-secondary",
         className,
       )}
     >

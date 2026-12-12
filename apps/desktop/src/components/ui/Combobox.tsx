@@ -72,7 +72,7 @@ export const Combobox = forwardRef<ComboboxHandle, ComboboxProps>(function Combo
   };
 
   return (
-    <Popover open={open && options.length > 0 && !disabled} onOpenChange={setOpen}>
+    <Popover manual open={open && options.length > 0 && !disabled} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <div className={cn("relative flex w-full items-center", className)}>
           <Input
@@ -108,17 +108,17 @@ export const Combobox = forwardRef<ComboboxHandle, ComboboxProps>(function Combo
                 setShowAll(true);
                 setOpen((prev) => !prev);
               }}
-              className="absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-md text-subtle hover:bg-hover hover:text-primary"
+              className="absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-[10px] text-subtle hover:bg-[var(--fabric-raised)] hover:text-primary"
             >
-              <ChevronDown className="h-3.5 w-3.5" />
+              <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} />
             </button>
           )}
         </div>
       </PopoverTrigger>
       <PopoverContent
-        align="start"
-        onOpenAutoFocus={(event) => event.preventDefault()}
-        className="w-[var(--radix-popover-trigger-width)] max-h-64 overflow-y-auto p-1"
+        preserveInputFocus
+        portalClassName="fui-select"
+        className="w-[var(--trigger-width)] max-h-64 overflow-y-auto p-1.5"
       >
         {filtered.length === 0 ? (
           <div className="px-3 py-2 text-xs text-subtle">{t("无匹配选项")}</div>
@@ -129,13 +129,14 @@ export const Combobox = forwardRef<ComboboxHandle, ComboboxProps>(function Combo
               <button
                 key={option.value}
                 type="button"
+                aria-selected={active}
                 onClick={() => {
                   onChange(option.value);
                   setOpen(false);
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
-                  active ? "bg-active text-accent font-medium" : "text-primary hover:bg-hover",
+                  "sel__option w-full text-left text-xs outline-none",
+                  active && "bg-[var(--fabric-raised)] font-medium text-primary",
                 )}
               >
                 <div className="min-w-0 flex-1">
@@ -144,7 +145,7 @@ export const Combobox = forwardRef<ComboboxHandle, ComboboxProps>(function Combo
                     <div className="truncate text-[11px] text-subtle">{option.description}</div>
                   )}
                 </div>
-                {active && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                {active && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
               </button>
             );
           })

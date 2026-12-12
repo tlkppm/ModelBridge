@@ -62,6 +62,7 @@ impl RequestContextSynchronizer {
             "requesting uncached Cursor context"
         );
 
+        let cancellation = self.handle.disconnect_token();
         if let Err(error) = self.handle.emit(&pb::AgentServerMessage {
             ttft_breakdown: None,
             message: Some(pb::agent_server_message::Message::ExecServerMessage(
@@ -78,14 +79,21 @@ impl RequestContextSynchronizer {
             )),
         }) {
             self.pending.lock().await.take();
-            return Err(error);
+            return Err(if cancellation.is_cancelled() {
+                Error::Cancelled
+            } else {
+                error
+            });
         }
 
-        let cancellation = self.handle.disconnect_token();
         let result = tokio::select! {
             result = receiver => result.map_err(|_| Error::Protocol("request context response channel closed".into()))?,
             _ = cancellation.cancelled() => Err(Error::Cancelled),
             _ = tokio::time::sleep(Duration::from_secs(60)) => Err(Error::Protocol("request context timed out".into())),
+        };
+        let result = match result {
+            Err(_) if cancellation.is_cancelled() => Err(Error::Cancelled),
+            result => result,
         };
         if result.is_err() {
             self.pending.lock().await.take();
@@ -115,14 +123,16 @@ impl RequestContextSynchronizer {
                 .request_context
                 .clone()
                 .ok_or_else(|| Error::Protocol("Cursor returned empty request context".into())),
-            Some(ContextResult::Error(error)) => Err(Error::Protocol(format!(
-                "Cursor request context failed: {}",
-                error.error
-            ))),
-            Some(ContextResult::Rejected(rejected)) => Err(Error::Protocol(format!(
-                "Cursor rejected request context: {}",
-                rejected.reason
-            ))),
+            Some(ContextResult::Error(error)) => {
+                Err(Error::cursor(error.error.clone(), |message| {
+                    format!("Cursor request context failed: {message}")
+                }))
+            }
+            Some(ContextResult::Rejected(rejected)) => {
+                Err(Error::cursor(rejected.reason.clone(), |message| {
+                    format!("Cursor rejected request context: {message}")
+                }))
+            }
             None => Err(Error::Protocol(
                 "Cursor returned no request context result".into(),
             )),
@@ -142,7 +152,9 @@ impl RequestContextSynchronizer {
             None
         };
         let Some(sender) = sender else { return false };
-        let _ = sender.send(Err(Error::Protocol(message)));
+        let _ = sender.send(Err(Error::cursor(message, |message| {
+            format!("Cursor request context failed: {message}")
+        })));
         true
     }
 

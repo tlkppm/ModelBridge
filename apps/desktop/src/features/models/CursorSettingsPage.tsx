@@ -14,7 +14,6 @@ import { useI18n } from "../../i18n/store";
 import { api, type Model, type ModelInput, type ProviderConnection } from "../../shared/api";
 import { appStore, useAppStore } from "../../shared/store/appStore";
 import { modelProviderName } from "../../shared/utils/modelProvider";
-import { cn } from "../../shared/lib/cn";
 import {
   Badge,
   Button,
@@ -23,6 +22,7 @@ import {
   Input,
   Modal,
   SecretInput,
+  SegmentedGroup,
   Switch,
   Tooltip,
   notify,
@@ -511,21 +511,12 @@ export function CursorSettingsPage() {
     caReady && testTargets.length > 0 ? (
       <>
         <div className="flex flex-wrap items-center gap-2.5">
-          <div
-            role="group"
-            aria-label={t("模型分组方式")}
-            className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-muted p-0.5"
-          >
+          <SegmentedGroup activeKey={grouping} ariaLabel={t("模型分组方式")}>
             <button
               type="button"
               aria-pressed={grouping === "flat"}
               onClick={() => setGrouping("flat")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[13px] font-medium transition-all outline-none",
-                grouping === "flat"
-                  ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
-                  : "border-transparent text-secondary hover:text-primary",
-              )}
+              className="tab gap-1.5 whitespace-nowrap text-[13px] font-medium"
             >
               <LayoutGrid className="h-3.5 w-3.5" />
               <span>{t("默认平铺")}</span>
@@ -535,12 +526,7 @@ export function CursorSettingsPage() {
                 type="button"
                 aria-pressed={grouping === "provider"}
                 onClick={() => setGrouping("provider")}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[13px] font-medium transition-all outline-none",
-                  grouping === "provider"
-                    ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
-                    : "border-transparent text-secondary hover:text-primary",
-                )}
+                className="tab gap-1.5 whitespace-nowrap text-[13px] font-medium"
               >
                 <Building2 className="h-3.5 w-3.5" />
                 <span>{t("按供应商")}</span>
@@ -551,18 +537,13 @@ export function CursorSettingsPage() {
                 type="button"
                 aria-pressed={grouping === "type"}
                 onClick={() => setGrouping("type")}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[13px] font-medium transition-all outline-none",
-                  grouping === "type"
-                    ? "border-border-default bg-elevated text-primary shadow-[var(--shadow-sm)]"
-                    : "border-transparent text-secondary hover:text-primary",
-                )}
+                className="tab gap-1.5 whitespace-nowrap text-[13px] font-medium"
               >
                 <Layers className="h-3.5 w-3.5" />
                 <span>{t("按类型")}</span>
               </button>
             )}
-          </div>
+          </SegmentedGroup>
           <span className="text-[13px] tabular-nums text-secondary">
             {t("共 {count} 个模型", { count: models.length })}
           </span>

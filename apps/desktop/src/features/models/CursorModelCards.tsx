@@ -317,7 +317,7 @@ function ModelActionMenu({
           <MoreHorizontal className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent>
         <DropdownMenuItem disabled={disabled && !testing} onSelect={onTest}>
           {testing ? (
             <Square className="h-3.5 w-3.5 text-danger" />
@@ -601,8 +601,8 @@ function ModelGrid({
             data-model-hash={model.model_hash}
             data-sortable-card="true"
             className={cn(
-              "group flex flex-col justify-between gap-4 p-4.5 transition-all duration-150",
-              "hover:border-border-strong",
+              "group flex flex-col justify-between gap-4 p-4.5 transition-shadow duration-150",
+              "hover:shadow-[var(--fabric-edge),var(--shadow-sm)]",
             )}
           >
             <div className="space-y-3.5">
@@ -665,7 +665,7 @@ function ModelGrid({
 
               <div className="space-y-2.5">
                 <Tooltip content={fullAddress} align="start" className="max-w-sm break-all font-mono text-xs">
-                  <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-muted px-3 py-2 text-xs text-secondary">
+                  <div className="flex items-center gap-2 rounded-[10px] bg-[var(--fabric-surface)] px-3 py-2 text-xs text-secondary shadow-[var(--fabric-edge)]">
                     <Globe className="h-3.5 w-3.5 shrink-0 text-subtle" />
                     <span className="truncate font-mono">{compactAddress(model)}</span>
                   </div>

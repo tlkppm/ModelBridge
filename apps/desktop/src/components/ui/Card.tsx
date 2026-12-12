@@ -7,10 +7,7 @@ export function Card({
 }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn(
-        "rounded-xl border border-border-default bg-surface text-primary shadow-[var(--shadow-sm)]",
-        className,
-      )}
+      className={cn("fui fui-surface-card text-primary", className)}
       {...props}
     />
   );
@@ -42,15 +39,12 @@ export function SectionCard({
   return (
     <section
       id={id}
-      className={cn(
-        "rounded-xl border border-border-default bg-surface text-primary shadow-[var(--shadow-sm)] overflow-hidden",
-        className,
-      )}
+      className={cn("fui fui-surface-card text-primary overflow-hidden", className)}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-5 py-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--fabric-hairline)] px-5 py-4">
         <div className="flex items-center gap-3 min-w-0">
           {icon && (
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-elevated text-secondary">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[var(--fabric-raised)] text-secondary shadow-[var(--fabric-edge)]">
               {icon}
             </div>
           )}

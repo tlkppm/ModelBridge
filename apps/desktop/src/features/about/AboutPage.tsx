@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, FolderGit2, ShieldAlert, Users } from "lucide-react";
 import appIcon from "../../../src-tauri/icons/128x128.png";
 import { Badge, Button, Card, SectionCard, notify } from "../../components/ui";
+import { fabricKitLicense } from "../../components/fabricui/license";
 import { useI18n } from "../../i18n/store";
 import { api } from "../../shared/api";
 import { currentAppVersion } from "../../shared/native/appLifecycle";
@@ -129,6 +130,10 @@ export function AboutPage() {
             <p className="text-xs text-subtle leading-relaxed">
               {t("本项目基于 cursor-byok 独立维护，保留原始版权与 MIT 许可证。")}
             </p>
+            <details className="text-xs text-subtle">
+              <summary className="cursor-pointer">Fabric Kit (MIT)</summary>
+              <pre className="mt-2 whitespace-pre-wrap select-text">{fabricKitLicense}</pre>
+            </details>
           </div>
         </SectionCard>
 
