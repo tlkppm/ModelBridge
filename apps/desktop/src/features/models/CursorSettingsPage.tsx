@@ -16,6 +16,7 @@ import { appStore, useAppStore } from "../../shared/store/appStore";
 import { modelProviderName } from "../../shared/utils/modelProvider";
 import {
   Badge,
+  BrandIcon,
   Button,
   ConfirmDialog,
   FormField,
@@ -89,7 +90,7 @@ export function CursorSettingsPage() {
 
   const caReady = cursorHarness?.ca === "ready";
   const cursorTakenOver = cursorHarness?.settings_applied ?? false;
-  const takeoverLabel = cursorTakenOver ? t("关闭接管 Cursor") : t("开启接管 Cursor");
+  const takeoverLabel = cursorTakenOver ? t("关闭接管 Grok Build") : t("开启接管 Grok Build");
 
   const testTargets = useMemo(
     () => models.map((model) => ({ model_hash: model.model_hash, display_name: model.display_name })),
@@ -568,7 +569,12 @@ export function CursorSettingsPage() {
   return (
     <>
       <PageShell
-        title="Grok Build"
+        title={
+          <span className="inline-flex items-center gap-2">
+            <BrandIcon brand="cursor" size="md" />
+            <span>Grok Build</span>
+          </span>
+        }
         badge={
           <div className="flex items-center gap-1.5">
             <Badge variant={cursorTakenOver ? "success" : "neutral"}>
@@ -589,7 +595,7 @@ export function CursorSettingsPage() {
               }
             >
               <div className="inline-flex h-8 items-center gap-2 rounded-lg border border-border-default bg-surface px-2.5 text-xs text-secondary shadow-[var(--shadow-sm)]">
-                <span className="select-none whitespace-nowrap">{t("接管 Cursor")}</span>
+                <span className="select-none whitespace-nowrap">{t("接管 Grok Build")}</span>
                 <Switch
                   size="sm"
                   checked={cursorTakenOver}
@@ -679,7 +685,7 @@ export function CursorSettingsPage() {
 
       <ConfirmDialog
         open={confirmDisableTakeover}
-        title={t("关闭接管 Cursor？")}
+        title={t("关闭接管 Grok Build？")}
         variant="danger"
         size="md"
         cancelLabel={t("取消")}
@@ -692,7 +698,7 @@ export function CursorSettingsPage() {
       >
         <p className="text-xs leading-relaxed text-secondary">
           {t(
-            "关闭后将移除 Cursor 本地代理配置。如果你需要登录官方账号，通常不需要关闭操作，推荐直接登录你的账号即可（BYOK 模型与官方账号的模型已支持无缝衔接）。是否继续关闭并清理代理？",
+            "关闭后将移除 Grok Build 本地代理配置。如果你需要登录官方账号，通常不需要关闭操作，推荐直接登录你的账号即可（BYOK 模型与官方账号的模型已支持无缝衔接）。是否继续关闭并清理代理？",
           )}
         </p>
       </ConfirmDialog>
@@ -861,7 +867,7 @@ export function CursorSettingsPage() {
             <FormField
               label={t("分组名称")}
               hint={t(
-                "应用于该分组下的全部模型，并作为 Cursor 模型选择器中的徽章标签；清空则恢复显示服务器域名。",
+                "应用于该分组下的全部模型，并作为 Grok Build 模型选择器中的徽章标签；清空则恢复显示服务器域名。",
               )}
             >
               <Input

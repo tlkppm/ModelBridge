@@ -59,7 +59,7 @@ export function CommitSettingsCard() {
 
   const modelOptions = useMemo(() => {
     const options: ModelSelectOption[] = [
-      { value: "", label: t("直连"), group: "Cursor", brand: "cursor" },
+      { value: "", label: t("直连"), group: "Grok Build", brand: "cursor" },
     ];
     const seen = new Set<string>();
     for (const model of models) {
@@ -94,7 +94,7 @@ export function CommitSettingsCard() {
       }
     }
     if (view?.model_id && !seen.has(view.model_id)) {
-      options.push({ value: view.model_id, label: view.model_id, group: "Cursor" });
+      options.push({ value: view.model_id, label: view.model_id, group: "Grok Build", brand: "cursor" });
     }
     return options;
   }, [locale, models, plugins, view]);

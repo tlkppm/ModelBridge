@@ -5,7 +5,12 @@ use axum::{
     http::{header, HeaderValue, Request, Response, StatusCode},
 };
 use bytes::{BufMut, BytesMut};
-use prost::Message;
+use prost::{
+    encoding::{
+        decode_key, decode_varint, encode_key, encode_varint, skip_field, DecodeContext, WireType,
+    },
+    Message,
+};
 
 use crate::{
     api::cursor::proxy::{self, CursorProxy},
@@ -273,7 +278,7 @@ pub async fn available_models(
     }
     .encode_to_vec();
     match proxy::forward_buffered(&proxy, request).await {
-        Ok(upstream) => merge_response(upstream, local),
+        Ok(upstream) => merge_available_models_response(upstream, local),
         Err(error) => {
             tracing::warn!(%error, "Cursor AvailableModels upstream unavailable; using local catalog");
             Ok(local_response(local))
@@ -401,26 +406,93 @@ fn default_model_nudge_response(
     }
 }
 
+fn merge_available_models_response(
+    upstream: proxy::BufferedResponse,
+    extra: Vec<u8>,
+) -> Result<Response<Body>> {
+    if !upstream.status.is_success() {
+        tracing::warn!(status = %upstream.status, "Cursor model catalog upstream rejected request; using local catalog");
+        return Ok(local_response(extra));
+    }
+    let (framed, payload) = unary_payload(&upstream.body)?;
+    let sanitized = match disable_upstream_default_on(payload) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(%error, "could not strip default_on from upstream AvailableModels; preserving raw payload");
+            payload.to_vec()
+        }
+    };
+    let body = combine_payload(framed, &sanitized, &extra);
+    Ok(upstream.with_body(body))
+}
+
 fn merge_response(upstream: proxy::BufferedResponse, extra: Vec<u8>) -> Result<Response<Body>> {
     if !upstream.status.is_success() {
         tracing::warn!(status = %upstream.status, "Cursor model catalog upstream rejected request; using local catalog");
         return Ok(local_response(extra));
     }
     let (framed, payload) = unary_payload(&upstream.body)?;
-    let body = if framed {
+    let body = combine_payload(framed, payload, &extra);
+    Ok(upstream.with_body(body))
+}
+
+fn combine_payload(framed: bool, payload: &[u8], extra: &[u8]) -> Bytes {
+    if framed {
         let mut merged = BytesMut::with_capacity(5 + payload.len() + extra.len());
         merged.put_u8(0);
         merged.put_u32((payload.len() + extra.len()) as u32);
         merged.extend_from_slice(payload);
-        merged.extend_from_slice(&extra);
+        merged.extend_from_slice(extra);
         merged.freeze()
     } else {
         let mut merged = BytesMut::with_capacity(payload.len() + extra.len());
         merged.extend_from_slice(payload);
-        merged.extend_from_slice(&extra);
+        merged.extend_from_slice(extra);
         merged.freeze()
-    };
-    Ok(upstream.with_body(body))
+    }
+}
+
+fn disable_upstream_default_on(payload: &[u8]) -> Result<Vec<u8>> {
+    let mut cursor = payload;
+    let mut out = Vec::with_capacity(payload.len());
+    while !cursor.is_empty() {
+        let field_start = cursor;
+        let (tag, wire_type) = decode_key(&mut cursor)?;
+        if tag == 2 && wire_type == WireType::LengthDelimited {
+            let len = usize::try_from(decode_varint(&mut cursor)?)
+                .map_err(|_| Error::Protocol("AvailableModel length overflow".into()))?;
+            if len > cursor.len() {
+                return Err(Error::Protocol("truncated AvailableModel entry".into()));
+            }
+            let (entry_bytes, rest) = cursor.split_at(len);
+            cursor = rest;
+            let rewritten = strip_default_on_field(entry_bytes)?;
+            encode_key(2, WireType::LengthDelimited, &mut out);
+            encode_varint(rewritten.len() as u64, &mut out);
+            out.extend_from_slice(&rewritten);
+        } else {
+            skip_field(wire_type, tag, &mut cursor, DecodeContext::default())?;
+            let consumed = field_start.len() - cursor.len();
+            out.extend_from_slice(&field_start[..consumed]);
+        }
+    }
+    Ok(out)
+}
+
+fn strip_default_on_field(entry: &[u8]) -> Result<Vec<u8>> {
+    let mut cursor = entry;
+    let mut out = Vec::with_capacity(entry.len());
+    while !cursor.is_empty() {
+        let field_start = cursor;
+        let (tag, wire_type) = decode_key(&mut cursor)?;
+        skip_field(wire_type, tag, &mut cursor, DecodeContext::default())?;
+        if tag == 2 && wire_type == WireType::Varint {
+            continue;
+        }
+        let consumed = field_start.len() - cursor.len();
+        out.extend_from_slice(&field_start[..consumed]);
+    }
+    Ok(out)
 }
 
 fn local_response(body: Vec<u8>) -> Response<Body> {
@@ -452,11 +524,30 @@ fn unary_payload(body: &Bytes) -> Result<(bool, &[u8])> {
 
 fn available_model(model: &ModelConfig) -> AvailableModel {
     let contexts = context_options(model.context_window_tokens);
-    let tooltip = model_tooltip(model);
+    let default_context = model
+        .context_window_tokens
+        .map(format_token_count)
+        .unwrap_or_else(|| "200k".into());
+    let default_effort = model
+        .reasoning_effort
+        .as_deref()
+        .or(model.anthropic_thinking_effort.as_deref())
+        .filter(|effort| !effort.trim().is_empty());
+    let tooltip = format_model_tooltip(
+        &model.display_name,
+        &model.tooltip_data,
+        &model.model_id,
+        &default_context,
+        default_effort,
+        false,
+        model.group_name.as_deref(),
+    );
     let variants = model_variants(
         &model.model_hash,
         &model.display_name,
-        &tooltip,
+        &model.tooltip_data,
+        &model.model_id,
+        model.group_name.as_deref(),
         &contexts,
         true,
     );
@@ -489,7 +580,7 @@ fn available_model(model: &ModelConfig) -> AvailableModel {
         vendor_name: Some("cursor".into()),
         vendor: Some(AvailableModelVendor {
             id: 6,
-            display_name: "Cursor".into(),
+            display_name: "Grok Build".into(),
         }),
         model_picker_badges: vec![ModelPickerBadge {
             label: model
@@ -582,7 +673,9 @@ fn model_parameters(
 fn model_variants(
     name: &str,
     display_name: &str,
-    tooltip: &TooltipData,
+    user_notes: &str,
+    model_id: &str,
+    group_name: Option<&str>,
     contexts: &[(String, String)],
     thinking: bool,
 ) -> Vec<ModelVariant> {
@@ -602,10 +695,19 @@ fn model_variants(
     for (context, context_name) in contexts {
         for effort in efforts {
             for fast in [false, true] {
+                let variant_tooltip = format_model_tooltip(
+                    display_name,
+                    user_notes,
+                    model_id,
+                    context_name,
+                    effort.map(|(value, _)| value),
+                    fast,
+                    group_name,
+                );
                 variants.push(model_variant(
                     name,
                     display_name,
-                    tooltip,
+                    &variant_tooltip,
                     context,
                     context_name,
                     *effort,
@@ -684,19 +786,96 @@ fn model_variant(
     }
 }
 
-fn model_tooltip(model: &ModelConfig) -> TooltipData {
+fn format_model_tooltip(
+    display_name: &str,
+    user_notes: &str,
+    model_id: &str,
+    context_label: &str,
+    effort: Option<&str>,
+    fast: bool,
+    group_name: Option<&str>,
+) -> TooltipData {
+    let notes = user_notes.trim();
+    let has_custom_markdown = notes.contains("**")
+        || notes.contains('*')
+        || notes.contains('\n')
+        || notes.contains('<')
+        || notes.contains('#')
+        || notes.contains('`');
+
+    let context_display = context_label
+        .strip_suffix(" (Custom)")
+        .unwrap_or(context_label)
+        .to_ascii_lowercase();
+    let title_line = if fast {
+        format!("**{display_name} (fast)**")
+    } else {
+        format!("**{display_name}**")
+    };
+    let effort_label = effort
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("{value} effort"));
+    let version_line = match (effort_label, model_id.trim()) {
+        (Some(effort_text), id) if !id.is_empty() && !id.eq_ignore_ascii_case(display_name) => {
+            format!("*Version: {effort_text} · {id}*")
+        }
+        (Some(effort_text), _) => format!("*Version: {effort_text}*"),
+        (None, id) if !id.is_empty() => format!("*Version: {id}*"),
+        (None, _) => "*Version: PrismGate*".into(),
+    };
+
+    let markdown = if has_custom_markdown {
+        let mut blocks = Vec::new();
+        if !notes.starts_with("**") && !notes.starts_with('#') {
+            blocks.push(title_line);
+        }
+        blocks.push(notes.to_owned());
+        if !notes.to_ascii_lowercase().contains("context window") {
+            blocks.push(format!("{context_display} context window"));
+        }
+        if !notes.to_ascii_lowercase().contains("version:") {
+            blocks.push(version_line);
+        }
+        blocks.join("\n\n")
+    } else {
+        let summary = if !notes.is_empty() && !notes.eq_ignore_ascii_case(display_name) {
+            notes.to_owned()
+        } else if let Some(group) = group_name.map(str::trim).filter(|value| !value.is_empty()) {
+            format!("Routed via {group} through PrismGate.")
+        } else {
+            "Custom BYOK model routed through PrismGate.".into()
+        };
+        format!("{title_line}\n{summary}\n\n{context_display} context window\n\n{version_line}")
+    };
+
     TooltipData {
-        markdown_content: Some(model.tooltip_data.clone()),
+        markdown_content: Some(markdown),
     }
 }
 
 fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
-    let tooltip = TooltipData {
-        markdown_content: model.description.clone(),
-    };
+    let notes = model.description.as_deref().unwrap_or("");
+    let tooltip = format_model_tooltip(
+        &model.display_name,
+        notes,
+        &model.model_id,
+        "200k",
+        Some("high"),
+        false,
+        Some(&model.plugin_name),
+    );
     // Effort 与上下文档位由宿主统一提供,与内置模型一致;插件不再声明这两项。
     let contexts = context_options(None);
-    let variants = model_variants(&model.id, &model.display_name, &tooltip, &contexts, true);
+    let variants = model_variants(
+        &model.id,
+        &model.display_name,
+        notes,
+        &model.model_id,
+        Some(&model.plugin_name),
+        &contexts,
+        true,
+    );
     let legacy_slugs = variants
         .iter()
         .filter_map(|variant| variant.legacy_slug.clone())
@@ -859,5 +1038,121 @@ mod tests {
             nudge.models_with_no_default_switch,
             vec!["local-model-hash"]
         );
+    }
+
+    #[test]
+    fn model_tooltip_formats_official_style_markdown_and_preserves_custom_markdown() {
+        let plain = format_model_tooltip(
+            "Grok 4.7",
+            "Built for complex coding work.",
+            "grok-4.7",
+            "256K",
+            Some("high"),
+            true,
+            Some("Magpie"),
+        );
+        let text = plain.markdown_content.unwrap();
+        assert!(text.starts_with("**Grok 4.7 (fast)**\nBuilt for complex coding work."));
+        assert!(text.contains("256k context window"));
+        assert!(text.contains("*Version: high effort · grok-4.7*"));
+
+        let custom = format_model_tooltip(
+            "Claude Opus",
+            "**Claude Opus**\nCustom line\n\n500k context window\n\n*Version: custom*",
+            "claude-opus",
+            "200K",
+            Some("high"),
+            false,
+            None,
+        );
+        assert_eq!(
+            custom.markdown_content.as_deref(),
+            Some("**Claude Opus**\nCustom line\n\n500k context window\n\n*Version: custom*")
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_available_models_disables_upstream_default_on_and_preserves_unknown_fields() {
+        #[derive(Clone, PartialEq, Message)]
+        struct UpstreamModelWithExtra {
+            #[prost(string, tag = "1")]
+            name: String,
+            #[prost(bool, tag = "2")]
+            default_on: bool,
+            #[prost(string, tag = "99")]
+            unknown_label: String,
+        }
+
+        #[derive(Clone, PartialEq, Message)]
+        struct UpstreamResponseWithExtra {
+            #[prost(string, repeated, tag = "1")]
+            model_names: Vec<String>,
+            #[prost(message, repeated, tag = "2")]
+            models: Vec<UpstreamModelWithExtra>,
+            #[prost(string, tag = "98")]
+            unknown_root: String,
+        }
+
+        let upstream_msg = UpstreamResponseWithExtra {
+            model_names: vec!["grok-4.7".into(), "default".into()],
+            models: vec![
+                UpstreamModelWithExtra {
+                    name: "grok-4.7".into(),
+                    default_on: true,
+                    unknown_label: "keep-grok".into(),
+                },
+                UpstreamModelWithExtra {
+                    name: "default".into(),
+                    default_on: true,
+                    unknown_label: "keep-default".into(),
+                },
+            ],
+            unknown_root: "keep-root".into(),
+        }
+        .encode_to_vec();
+
+        let local = AvailableModelsAddition {
+            model_names: vec!["local-model-hash".into()],
+            models: vec![available_model(&model())],
+        }
+        .encode_to_vec();
+
+        for framed in [false, true] {
+            let raw_body = if framed {
+                let mut buf = BytesMut::with_capacity(5 + upstream_msg.len());
+                buf.put_u8(0);
+                buf.put_u32(upstream_msg.len() as u32);
+                buf.extend_from_slice(&upstream_msg);
+                buf.freeze()
+            } else {
+                Bytes::from(upstream_msg.clone())
+            };
+            let response = merge_available_models_response(
+                proxy::BufferedResponse {
+                    status: StatusCode::OK,
+                    headers: axum::http::HeaderMap::new(),
+                    body: raw_body,
+                },
+                local.clone(),
+            )
+            .expect("merge");
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("body");
+            let (actual_framed, payload) = unary_payload(&body).expect("unary");
+            assert_eq!(actual_framed, framed);
+
+            let decoded = UpstreamResponseWithExtra::decode(payload).expect("decode extra");
+            assert_eq!(decoded.unknown_root, "keep-root");
+            assert_eq!(decoded.models.len(), 3);
+            assert_eq!(decoded.models[0].name, "grok-4.7");
+            assert!(!decoded.models[0].default_on);
+            assert_eq!(decoded.models[0].unknown_label, "keep-grok");
+            assert_eq!(decoded.models[1].name, "default");
+            assert!(!decoded.models[1].default_on);
+            assert_eq!(decoded.models[1].unknown_label, "keep-default");
+            assert_eq!(decoded.models[2].name, "local-model-hash");
+            assert!(decoded.models[2].default_on);
+        }
     }
 }

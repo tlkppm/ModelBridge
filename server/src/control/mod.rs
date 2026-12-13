@@ -1,5 +1,6 @@
 //! Exposes the local control API.
 mod ads;
+mod bridge;
 mod calls;
 mod harness;
 mod models;
@@ -214,6 +215,10 @@ pub fn api_router(service: ControlService) -> Router {
             get(settings::get_cursor_tts).put(settings::update_cursor_tts),
         )
         .route(
+            "/__byok-api__/api/settings/cursor-runtime",
+            get(settings::get_cursor_runtime).put(settings::update_cursor_runtime),
+        )
+        .route(
             "/__byok-api__/api/settings/image-generation",
             get(settings::get_image_generation).put(settings::update_image_generation),
         )
@@ -246,6 +251,24 @@ pub fn api_router(service: ControlService) -> Router {
             get(settings::get_pricing_settings).put(settings::update_pricing_settings),
         )
         .route(
+            "/__byok-api__/api/settings/pricing/catalog",
+            get(bridge::pricing_catalog_status),
+        )
+        .route(
+            "/__byok-api__/api/settings/pricing/sync",
+            post(bridge::sync_official_pricing),
+        )
+        .route(
+            "/__byok-api__/api/bridge/plan-usage",
+            get(bridge::plan_usage),
+        )
+        .route("/__byok-api__/api/bridge/about", get(bridge::about))
+        .route(
+            "/__byok-api__/api/bridge/check-updates",
+            post(bridge::check_updates),
+        )
+        .route("/__byok-api__/api/logos/{slug}", get(bridge::online_logo))
+        .route(
             "/__byok-api__/api/harness/cursor/status",
             get(harness::status),
         )
@@ -276,7 +299,12 @@ fn local_origin(origin: &HeaderValue) -> bool {
     let Ok(origin) = origin.to_str() else {
         return false;
     };
-    if origin.eq_ignore_ascii_case("tauri://localhost") {
+    if origin.eq_ignore_ascii_case("tauri://localhost")
+        || origin.eq_ignore_ascii_case("vscode-file://vscode-app")
+        || origin.eq_ignore_ascii_case("cursor-file://renderer")
+        || origin.to_ascii_lowercase().starts_with("cursor-file://")
+        || origin.eq_ignore_ascii_case("null")
+    {
         return true;
     }
     let Ok(origin) = Url::parse(origin) else {

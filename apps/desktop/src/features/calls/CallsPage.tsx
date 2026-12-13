@@ -140,7 +140,7 @@ export function CallsPage() {
         description: call.model_id,
         group:
           call.route === "cursor_official"
-            ? t("Cursor 官方")
+            ? t("Grok Build 官方")
             : formatProviderHost(call.provider_url),
         modelId: call.model_id,
         baseUrl: call.provider_url,
@@ -167,7 +167,7 @@ export function CallsPage() {
     () => [
       { value: "", label: t("全部路由") },
       { value: "local_byok", label: t("本地 BYOK") },
-      { value: "cursor_official", label: t("Cursor 官方") },
+      { value: "cursor_official", label: t("Grok Build 官方") },
     ],
     [],
   );

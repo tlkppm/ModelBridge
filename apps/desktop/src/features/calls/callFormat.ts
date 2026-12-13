@@ -71,11 +71,11 @@ export function getHttpStatusVariant(status: number | null): NonNullable<BadgePr
 }
 
 export function formatRouteLabel(route: LlmCall["route"]): string {
-  return route === "cursor_official" ? t("Cursor 官方") : "BYOK";
+  return route === "cursor_official" ? t("Grok Build 官方") : "BYOK";
 }
 
 export function formatCallKindLabel(callKind: LlmCall["call_kind"]): string {
-  return callKind === "cursor_official" ? t("Cursor 官方") : "LLM";
+  return callKind === "cursor_official" ? t("Grok Build 官方") : "LLM";
 }
 
 export function formatProtocolLabel(value: string): string {

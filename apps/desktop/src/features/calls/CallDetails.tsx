@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   Badge,
+  BrandIcon,
   Button,
   Card,
   EmptyState,
@@ -252,8 +253,8 @@ export function CallDetails({ detail, pricing: pricingProp }: CallDetailsProps) 
         </TabsTrigger>
         {cursorTrace && (
           <TabsTrigger value="cursor-trace" variant="underline">
-            <Waypoints className="h-3.5 w-3.5" />
-            <span>{t("Cursor 追踪")}</span>
+            <BrandIcon brand="cursor" size="xs" />
+            <span>{t("Grok Build 追踪")}</span>
             <Badge variant="accent" size="sm">
               {cursorTrace.artifacts.length}
             </Badge>
@@ -727,7 +728,7 @@ export function CallDetails({ detail, pricing: pricingProp }: CallDetailsProps) 
           {traceViewMode === "raw" ? (
             <CollapsiblePanel title={t("完整追踪数据")} defaultOpen>
               <JsonEditor
-                ariaLabel={t("Cursor 追踪")}
+                ariaLabel={t("Grok Build 追踪")}
                 value={rawTraceJson}
                 readOnly
                 height={520}

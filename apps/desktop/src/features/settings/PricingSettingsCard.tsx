@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CircleDollarSign, Pencil, RotateCcw } from "lucide-react";
+import { CircleDollarSign, Pencil, RefreshCw, RotateCcw } from "lucide-react";
 import {
   Button,
   FormField,
@@ -7,7 +7,7 @@ import {
   SectionCard,
   notify,
 } from "../../components/ui";
-import type { TokenPricingSettings } from "../../shared/api";
+import { api, type OfficialPricingStatus, type TokenPricingSettings } from "../../shared/api";
 import { appStore, DEFAULT_TOKEN_PRICING, useAppStore } from "../../shared/store/appStore";
 
 type PricingDraft = {
@@ -52,10 +52,35 @@ export function PricingSettingsCard() {
   const [draft, setDraft] = useState<PricingDraft>(() => toDraft(pricing));
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [catalog, setCatalog] = useState<OfficialPricingStatus | null>(null);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
 
   useEffect(() => {
     if (!editing) setDraft(toDraft(pricing));
   }, [pricing, editing]);
+
+  useEffect(() => {
+    let active = true;
+    void api.pricingCatalog().then((status) => {
+      if (active) setCatalog(status);
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const syncCatalog = async () => {
+    try {
+      setSyncingCatalog(true);
+      const next = await api.syncOfficialPricing();
+      setCatalog(next);
+      notify.success(t("已同步上游官方定价（{count} 个模型）", { count: next.model_count }));
+    } catch (cause) {
+      notify.error(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSyncingCatalog(false);
+    }
+  };
 
   const edit = () => {
     setDraft(toDraft(pricing));
@@ -106,10 +131,22 @@ export function PricingSettingsCard() {
       </Button>
     </div>
   ) : (
-    <Button variant="secondary" size="sm" onClick={edit}>
-      <Pencil className="h-3.5 w-3.5" />
-      <span>{t("编辑")}</span>
-    </Button>
+    <div className="flex items-center gap-2">
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={syncingCatalog}
+        disabled={syncingCatalog}
+        onClick={() => void syncCatalog()}
+      >
+        <RefreshCw className="h-3.5 w-3.5" />
+        <span>{syncingCatalog ? t("同步中…") : t("同步官方定价")}</span>
+      </Button>
+      <Button variant="secondary" size="sm" onClick={edit}>
+        <Pencil className="h-3.5 w-3.5" />
+        <span>{t("编辑兜底单价")}</span>
+      </Button>
+    </div>
   );
 
   const displayItems = [
@@ -119,13 +156,30 @@ export function PricingSettingsCard() {
     { label: t("缓存写入价格（$/1M）"), value: formatPrice(pricing.cache_write_per_million) },
   ];
 
+  const syncedTime = catalog?.synced_at_ms
+    ? new Date(catalog.synced_at_ms).toLocaleString()
+    : null;
+
   return (
     <SectionCard
       icon={<CircleDollarSign className="h-4 w-4" />}
       title={t("Token 定价")}
-      description={t("用于首页价值估算的 Token 单价，单位：美元 / 百万 Token。")}
+      description={t("优先匹配上游官方模型定价目录，未命中模型时回退到下方兜底单价（美元 / 百万 Token）。")}
       action={action}
     >
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-muted/35 px-3.5 py-2 text-xs text-secondary">
+        <span>
+          {catalog && catalog.model_count > 0
+            ? t("上游官方目录：{source} · 已同步 {count} 条模型定价", {
+                source: catalog.source,
+                count: catalog.model_count,
+              })
+            : t("尚未同步上游官方模型定价目录，点击右上角即可自动拉取。")}
+        </span>
+        {syncedTime ? (
+          <span className="font-mono text-[11px] text-subtle">{syncedTime}</span>
+        ) : null}
+      </div>
       {editing ? (
         <div className="grid gap-4 sm:grid-cols-2">
           <FormField label={t("输入价格（$/1M）")}>

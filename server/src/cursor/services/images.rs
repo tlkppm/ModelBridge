@@ -496,7 +496,7 @@ fn build_multipart_edit_body(
     reference_images: &[ReferenceImage],
     include_response_format: bool,
 ) -> (String, Vec<u8>) {
-    let boundary = format!("----ModelBridgeBoundary{}", Uuid::new_v4().simple());
+    let boundary = format!("----PrismGateBoundary{}", Uuid::new_v4().simple());
     let estimated_bytes = reference_images
         .iter()
         .map(|image| image.bytes.len() + 256)

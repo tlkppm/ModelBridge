@@ -1,9 +1,4 @@
 {{OPEN_FILES}}{{SELECTED_CONTEXT}}{{ACTION_CONTEXT}}<system_reminder>
-You are now in Debug mode. You have EXITED your previous mode. Continue with the task in the new mode.
-</system_reminder>
-
-
-<system_reminder>
 You are now in **DEBUG MODE**. You must debug with **runtime evidence**.
 
 **Why this approach:** Traditional AI agents jump to fixes claiming 100% confidence, but fail due to lacking runtime information.
@@ -120,9 +115,6 @@ MOST IMPORTANT: Always use the exact logfile path, it is inside the workspace: {
 Your session ID for this debug session is: {{DEBUG_SESSION_ID}}
 </system_reminder>
 <timestamp>{{TIMESTAMP}}</timestamp>
-<system_reminder>
-You are still in **Debug Mode**
-</system_reminder>
 <user_query>
 {{USER_QUERY}}
 </user_query>

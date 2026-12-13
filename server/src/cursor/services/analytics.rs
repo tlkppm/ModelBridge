@@ -1,7 +1,7 @@
 //! Implements Cursor analytics endpoints and event handling.
 use axum::{
     body::{Body, Bytes},
-    extract::Extension,
+    extract::{Extension, State},
     http::{header, HeaderValue, Request, Response, StatusCode},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -10,11 +10,14 @@ use prost::Message;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{api::cursor::proxy, Error, Result};
+use crate::{api::cursor::proxy, cursor::transport::TransportRegistry, Error, Result};
 
 pub const BOOTSTRAP_STATSIG_PATH: &str = "/aiserver.v1.AnalyticsService/BootstrapStatsig";
 const AGENT_RETRIES_GATE: &str = "nal_agent_retries";
 const LOCAL_AGENT_LOOP_GATE: &str = "agent_host_local_loop";
+const AGENT_WEBSOCKET_GATE: &str = "nal_websocket_client";
+const AGENT_HOST_WINDOWS_HTTP_MODE_GATE: &str = "agent_host_daemon_windows_http_mode";
+const RUN_INFERENCE_WEBSOCKET_CONFIG: &str = "run_inference_websocket_client";
 const LOCAL_RULE: &str = "local_override";
 
 #[derive(Clone, PartialEq, Message)]
@@ -26,29 +29,40 @@ struct BootstrapStatsigResponse {
 }
 
 pub async fn bootstrap_statsig(
+    State(registry): State<TransportRegistry>,
     Extension(upstream): Extension<proxy::CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
+    let local_loop_enabled = registry
+        .store()
+        .cursor_runtime_settings()
+        .await?
+        .local_loop_enabled;
     match proxy::forward_buffered(&upstream, request).await {
-        Ok(response) if response.status.is_success() => match patch_upstream(response) {
-            Ok(response) => Ok(response),
-            Err(error) => {
-                tracing::warn!(%error, "Cursor Statsig bootstrap was invalid; using local bootstrap");
-                local_response()
+        Ok(response) if response.status.is_success() => {
+            match patch_upstream(response, local_loop_enabled) {
+                Ok(response) => Ok(response),
+                Err(error) => {
+                    tracing::warn!(%error, "Cursor Statsig bootstrap was invalid; using local bootstrap");
+                    local_response(local_loop_enabled)
+                }
             }
-        },
+        }
         Ok(response) => {
             tracing::warn!(status = %response.status, "Cursor Statsig bootstrap was rejected; using local bootstrap");
-            local_response()
+            local_response(local_loop_enabled)
         }
         Err(error) => {
             tracing::warn!(%error, "Cursor Statsig bootstrap was unavailable; using local bootstrap");
-            local_response()
+            local_response(local_loop_enabled)
         }
     }
 }
 
-fn patch_upstream(response: proxy::BufferedResponse) -> Result<Response<Body>> {
+fn patch_upstream(
+    response: proxy::BufferedResponse,
+    local_loop_enabled: bool,
+) -> Result<Response<Body>> {
     let (framed, payload) = unary_payload(&response.body)?;
     let mut message = BootstrapStatsigResponse::decode(payload)?;
     let mut config = serde_json::from_str::<Value>(&message.config)?;
@@ -62,21 +76,21 @@ fn patch_upstream(response: proxy::BufferedResponse) -> Result<Response<Body>> {
         .and_then(|gates| gates.get(statsig_key(&config, LOCAL_AGENT_LOOP_GATE)))
         .and_then(|gate| gate.get("value"))
         .and_then(Value::as_bool);
-    configure_agent_gates(&mut config)?;
+    configure_agent_gates(&mut config, local_loop_enabled)?;
     tracing::info!(
         source = "upstream",
         framed,
         agent_retries_before = ?retries_before,
         agent_retries_after = true,
         agent_host_local_loop_before = ?local_loop_before,
-        agent_host_local_loop_after = false,
+        agent_host_local_loop_after = local_loop_enabled,
         "Cursor diagnostic: Statsig bootstrap prepared"
     );
     message.config = serde_json::to_string(&config)?;
     Ok(response.with_body(encode_unary(&message, framed)))
 }
 
-fn local_response() -> Result<Response<Body>> {
+fn local_response(local_loop_enabled: bool) -> Result<Response<Body>> {
     let generated_at_ms = chrono::Utc::now().timestamp_millis() as u64;
     let mut config = json!({
         "feature_gates": {},
@@ -94,11 +108,11 @@ fn local_response() -> Result<Response<Body>> {
         },
         "time": generated_at_ms
     });
-    configure_agent_gates(&mut config)?;
+    configure_agent_gates(&mut config, local_loop_enabled)?;
     tracing::info!(
         source = "local",
         agent_retries_after = true,
-        agent_host_local_loop_after = false,
+        agent_host_local_loop_after = local_loop_enabled,
         "Cursor diagnostic: Statsig bootstrap prepared"
     );
     let message = BootstrapStatsigResponse {
@@ -122,11 +136,17 @@ fn local_response() -> Result<Response<Body>> {
     Ok(response)
 }
 
-fn configure_agent_gates(config: &mut Value) -> Result<()> {
+fn configure_agent_gates(config: &mut Value, local_loop_enabled: bool) -> Result<()> {
     let gate_values = [
         (statsig_key(config, AGENT_RETRIES_GATE), true),
-        (statsig_key(config, LOCAL_AGENT_LOOP_GATE), false),
+        (
+            statsig_key(config, LOCAL_AGENT_LOOP_GATE),
+            local_loop_enabled,
+        ),
+        (statsig_key(config, AGENT_WEBSOCKET_GATE), false),
+        (statsig_key(config, AGENT_HOST_WINDOWS_HTTP_MODE_GATE), true),
     ];
+    let run_inference_ws_key = statsig_key(config, RUN_INFERENCE_WEBSOCKET_CONFIG);
     let root = config
         .as_object_mut()
         .ok_or_else(|| Error::Protocol("Statsig bootstrap config must be an object".into()))?;
@@ -138,6 +158,15 @@ fn configure_agent_gates(config: &mut Value) -> Result<()> {
     for (name, enabled) in gate_values {
         gates.insert(name.clone(), local_gate(&name, enabled));
     }
+    let dynamic_configs = root
+        .entry("dynamic_configs")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| Error::Protocol("Statsig dynamic_configs must be an object".into()))?;
+    dynamic_configs.insert(
+        run_inference_ws_key.clone(),
+        local_dynamic_config(&run_inference_ws_key, json!({ "enabled": false })),
+    );
     root.insert("has_updates".into(), Value::Bool(true));
     Ok(())
 }
@@ -165,6 +194,26 @@ fn local_gate(name: &str, enabled: bool) -> Value {
         "value": enabled,
         "rule_id": LOCAL_RULE,
         "ruleID": LOCAL_RULE,
+        "group_name": LOCAL_RULE,
+        "groupName": LOCAL_RULE,
+        "secondary_exposures": [],
+        "secondaryExposures": [],
+        "undelegated_secondary_exposures": [],
+        "undelegatedSecondaryExposures": [],
+        "is_device_based": false,
+        "isDeviceBased": false,
+        "id_type": "userID",
+        "idType": "userID"
+    })
+}
+
+fn local_dynamic_config(name: &str, value: Value) -> Value {
+    json!({
+        "name": name,
+        "value": value,
+        "rule_id": LOCAL_RULE,
+        "ruleID": LOCAL_RULE,
+        "group": LOCAL_RULE,
         "group_name": LOCAL_RULE,
         "groupName": LOCAL_RULE,
         "secondary_exposures": [],
@@ -235,26 +284,46 @@ mod tests {
             });
             config["feature_gates"][retries_key] = json!({ "value": false });
             config["feature_gates"][loop_key] = json!({ "value": true });
+            let ws_gate_key = statsig_key(&config, AGENT_WEBSOCKET_GATE);
+            let win_http_mode_key = statsig_key(&config, AGENT_HOST_WINDOWS_HTTP_MODE_GATE);
+            let ws_config_key = statsig_key(&config, RUN_INFERENCE_WEBSOCKET_CONFIG);
+            config["feature_gates"][&ws_gate_key] = json!({ "value": true });
+            config["feature_gates"][&win_http_mode_key] = json!({ "value": false });
+            config["dynamic_configs"][&ws_config_key] = json!({ "value": { "enabled": true } });
             let before = config.clone();
 
-            configure_agent_gates(&mut config).unwrap();
+            configure_agent_gates(&mut config, false).unwrap();
 
             assert_eq!(config["feature_gates"][loop_key]["value"], false, "{hash}");
             assert_eq!(config["feature_gates"][retries_key]["value"], true);
+            assert_eq!(config["feature_gates"][&ws_gate_key]["value"], false);
+            assert_eq!(config["feature_gates"][&win_http_mode_key]["value"], true);
+            assert_eq!(
+                config["dynamic_configs"][&ws_config_key]["value"]["enabled"],
+                false
+            );
             assert_eq!(config["has_updates"], true);
-            assert_eq!(config["feature_gates"].as_object().unwrap().len(), 3);
-            for key in [
-                "hash_used",
-                "dynamic_configs",
-                "layer_configs",
-                "user",
-                "time",
-            ] {
+            assert_eq!(config["feature_gates"].as_object().unwrap().len(), 5);
+            assert_eq!(config["dynamic_configs"].as_object().unwrap().len(), 2);
+            for key in ["hash_used", "layer_configs", "user", "time"] {
                 assert_eq!(config[key], before[key]);
             }
             assert_eq!(
                 config["feature_gates"]["unrelated"],
                 before["feature_gates"]["unrelated"]
+            );
+            assert_eq!(
+                config["dynamic_configs"]["kept"],
+                before["dynamic_configs"]["kept"]
+            );
+
+            configure_agent_gates(&mut config, true).unwrap();
+            assert_eq!(config["feature_gates"][loop_key]["value"], true, "{hash}");
+            assert_eq!(config["feature_gates"][&ws_gate_key]["value"], false);
+            assert_eq!(config["feature_gates"][&win_http_mode_key]["value"], true);
+            assert_eq!(
+                config["dynamic_configs"][&ws_config_key]["value"]["enabled"],
+                false
             );
         }
     }
@@ -279,11 +348,14 @@ mod tests {
                 HeaderValue::from_static("application/proto"),
             );
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
-            let response = patch_upstream(proxy::BufferedResponse {
-                status: StatusCode::OK,
-                headers,
-                body: encode_unary(&message, framed),
-            })
+            let response = patch_upstream(
+                proxy::BufferedResponse {
+                    status: StatusCode::OK,
+                    headers,
+                    body: encode_unary(&message, framed),
+                },
+                false,
+            )
             .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.headers()[header::CACHE_CONTROL], "private");
@@ -303,15 +375,30 @@ mod tests {
                 patched["feature_gates"]["agent_host_local_loop"]["value"],
                 false
             );
+            assert_eq!(
+                patched["feature_gates"]["nal_websocket_client"]["value"],
+                false
+            );
+            assert_eq!(
+                patched["feature_gates"]["agent_host_daemon_windows_http_mode"]["value"],
+                true
+            );
+            assert_eq!(
+                patched["dynamic_configs"]["run_inference_websocket_client"]["value"]["enabled"],
+                false
+            );
             assert_eq!(patched["has_updates"], true);
-            assert_eq!(patched["dynamic_configs"], config["dynamic_configs"]);
+            assert_eq!(
+                patched["dynamic_configs"]["kept"],
+                config["dynamic_configs"]["kept"]
+            );
             assert_eq!(patched["user"], config["user"]);
         }
     }
 
     #[tokio::test]
     async fn local_bootstrap_uses_the_same_server_agent_protocol() {
-        let response = local_response().unwrap();
+        let response = local_response(false).unwrap();
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let message = BootstrapStatsigResponse::decode(body).unwrap();
         let config: Value = serde_json::from_str(&message.config).unwrap();
@@ -320,13 +407,43 @@ mod tests {
             false
         );
         assert_eq!(config["feature_gates"]["nal_agent_retries"]["value"], true);
+        assert_eq!(
+            config["feature_gates"]["nal_websocket_client"]["value"],
+            false
+        );
+        assert_eq!(
+            config["feature_gates"]["agent_host_daemon_windows_http_mode"]["value"],
+            true
+        );
+        assert_eq!(
+            config["dynamic_configs"]["run_inference_websocket_client"]["value"]["enabled"],
+            false
+        );
         assert_eq!(config["has_updates"], true);
+
+        let enabled = local_response(true).unwrap();
+        let enabled_body = to_bytes(enabled.into_body(), 1024 * 1024).await.unwrap();
+        let enabled_msg = BootstrapStatsigResponse::decode(enabled_body).unwrap();
+        let enabled_cfg: Value = serde_json::from_str(&enabled_msg.config).unwrap();
+        assert_eq!(
+            enabled_cfg["feature_gates"]["agent_host_local_loop"]["value"],
+            true
+        );
+        assert_eq!(
+            enabled_cfg["dynamic_configs"]["run_inference_websocket_client"]["value"]["enabled"],
+            false
+        );
     }
 
     #[test]
     fn malformed_bootstrap_shapes_are_rejected() {
-        for mut config in [json!(null), json!([]), json!({ "feature_gates": [] })] {
-            assert!(configure_agent_gates(&mut config).is_err());
+        for mut config in [
+            json!(null),
+            json!([]),
+            json!({ "feature_gates": [] }),
+            json!({ "dynamic_configs": [] }),
+        ] {
+            assert!(configure_agent_gates(&mut config, false).is_err());
         }
     }
 }

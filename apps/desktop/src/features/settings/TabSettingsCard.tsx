@@ -50,7 +50,7 @@ export function TabSettingsCard({
     <SectionCard
       icon={<Waypoints className="h-4 w-4" />}
       title={t("TAB 设置")}
-      description={t("控制 Cursor TAB 相关接口的连接方式。")}
+      description={t("控制 Grok Build TAB 相关接口的连接方式。")}
       action={action}
     >
       {editing ? (

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Pencil, RefreshCw, Volume2 } from "lucide-react";
+import { AlertCircle, Pencil, RefreshCw } from "lucide-react";
 import {
   Badge,
+  BrandIcon,
   Button,
   FormField,
   Input,
@@ -64,7 +65,7 @@ export function CursorTtsSettingsCard() {
       setSaved(next);
       setDraft(next);
       setEditing(false);
-      notify.success(t("Cursor TTS 设置已保存"));
+      notify.success(t("Grok Build TTS 设置已保存"));
     } catch (cause) {
       const text = errorText(cause);
       setError(text);
@@ -107,8 +108,8 @@ export function CursorTtsSettingsCard() {
 
   return (
     <SectionCard
-      icon={<Volume2 className="h-4 w-4" />}
-      title={t("Cursor 语音试听")}
+      icon={<BrandIcon brand="cursor" size="sm" />}
+      title={t("Grok Build 语音试听")}
       action={action}
     >
       <div className="space-y-4">
@@ -125,7 +126,7 @@ export function CursorTtsSettingsCard() {
         {editing ? (
           <FormField
             label={t("本地 TTS 服务地址")}
-            hint={t("填写本机 TTS HTTP 服务的基础地址，留空时继续使用 Cursor 官方 TTS。")}
+            hint={t("填写本机 TTS HTTP 服务的基础地址，留空时继续使用 Grok Build 官方 TTS。")}
           >
             <Input
               mono
@@ -142,7 +143,7 @@ export function CursorTtsSettingsCard() {
             <div className="min-w-0 space-y-0.5">
               <div className="text-[13px] font-medium text-primary">{t("本地 TTS 服务")}</div>
               <p className="text-xs text-subtle leading-relaxed">
-                {t("试听请求会发送到本机服务；未配置时使用 Cursor 官方 TTS。")}
+                {t("试听请求会发送到本机服务；未配置时使用 Grok Build 官方 TTS。")}
               </p>
             </div>
             {saved?.service_url ? (
@@ -158,7 +159,7 @@ export function CursorTtsSettingsCard() {
         )}
 
         <p className="rounded-lg border border-border-subtle bg-muted/45 px-3 py-2 text-xs text-subtle leading-relaxed">
-          {t("服务需要接收 /aiserver.v1.AiService/TextToSpeech，并返回 Cursor 兼容的 protobuf 音频响应。")}
+          {t("服务需要接收 /aiserver.v1.AiService/TextToSpeech，并返回 Grok Build 兼容的 protobuf 音频响应。")}
         </p>
       </div>
     </SectionCard>

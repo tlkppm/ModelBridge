@@ -218,7 +218,7 @@ pub fn compile_context(context: &pb::RequestContext, today: &str) -> String {
         ));
         if !env.agent_transcripts_folder.is_empty() {
             transcripts = Some(format!(
-                "<agent_transcripts>\nAgent transcripts (past chats) live in {}. They have names like <uuid>.jsonl, cite parent chat transcripts to the user as [<title for chat <=6 words>\n](<uuid excluding .jsonl>). Don't discuss the folder structure.\n</agent_transcripts>",
+                "<agent_transcripts>\nAgent transcripts (past chats) live in {}. They have names like <uuid>.jsonl, cite parent chat transcripts to the user as [<title for chat <=6 words>](<uuid excluding .jsonl>). Don't discuss the folder structure.\n</agent_transcripts>",
                 env.agent_transcripts_folder
             ));
         }
@@ -254,7 +254,10 @@ pub fn compile_context(context: &pb::RequestContext, today: &str) -> String {
             .map(|rule| format!("<user_rule>\n{rule}\n</user_rule>")),
     );
     if !rules.is_empty() {
-        sections.push(format!("<rules>\n{}\n</rules>", rules.join("\n")));
+        sections.push(format!(
+            "<rules>\nThe rules section has a number of possible rules/memories/context that you should consider. In each subsection, we provide instructions about what information the subsection contains and how you should consider/follow the contents of the subsection.\n\n\n<user_rules description=\"These are rules set by the user that you should follow if appropriate.\">\n{}\n</user_rules>\n</rules>",
+            rules.join("\n")
+        ));
     }
     let skills = context
         .agent_skills
@@ -270,7 +273,7 @@ pub fn compile_context(context: &pb::RequestContext, today: &str) -> String {
         .collect::<Vec<_>>();
     if !skills.is_empty() {
         sections.push(format!(
-            "<agent_skills>\n<available_skills>\n{}\n</available_skills>\n</agent_skills>",
+            "<agent_skills>\nWhen users ask you to perform tasks, check if any of the available skills below can help complete the task more effectively. Skills provide specialized capabilities and domain knowledge. To use a skill, read the skill file at the provided absolute path using the Read tool, then follow the instructions within. When a skill is relevant, read and follow it IMMEDIATELY as your first action. NEVER just announce or mention a skill without actually reading and following it. Only use skills listed below.\n\n\n<available_skills description=\"Skills the agent can use. Use the Read tool with the provided absolute path to fetch full contents.\">\n{}\n</available_skills>\n</agent_skills>",
             skills.join("\n")
         ));
     }

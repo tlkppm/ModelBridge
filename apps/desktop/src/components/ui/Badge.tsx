@@ -9,16 +9,15 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 
 export function Badge({ className, variant = "neutral", size = "sm", ...props }: BadgeProps) {
   const fabricVariant =
-    variant === "accent"
-      ? "solid"
-      : variant === "neutral" || variant === "warning"
-        ? "default"
-        : variant;
+    variant === "accent" || variant === "neutral" || variant === "warning"
+      ? "default"
+      : variant;
   return (
     <FabricBadge
       variant={fabricVariant}
       size={size}
       className={cn(
+        variant === "accent" && "border border-border-default bg-accent-soft text-primary",
         variant === "warning" && "bg-warning-soft text-warning",
         className,
       )}

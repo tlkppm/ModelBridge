@@ -62,6 +62,60 @@ struct GetMeResponse {
 }
 
 #[derive(Clone, PartialEq, Message)]
+struct GetTeamsResponse {
+    #[prost(message, repeated, tag = "1")]
+    teams: Vec<Team>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Team {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(int32, tag = "2")]
+    id: i32,
+    #[prost(int32, tag = "3")]
+    role: i32,
+    #[prost(int32, tag = "4")]
+    seats: i32,
+    #[prost(bool, tag = "5")]
+    has_billing: bool,
+    #[prost(bool, tag = "7")]
+    privacy_mode_forced: bool,
+    #[prost(string, tag = "10")]
+    subscription_status: String,
+    #[prost(bool, tag = "12")]
+    verified: bool,
+    #[prost(bool, tag = "13")]
+    is_enterprise: bool,
+    #[prost(string, tag = "16")]
+    membership_type: String,
+    #[prost(bool, tag = "36")]
+    is_direct_member: bool,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct GetTeamAdminSettingsResponse {
+    #[prost(bool, optional, tag = "18")]
+    browser_features: Option<bool>,
+    #[prost(bool, optional, tag = "19")]
+    byok_disabled: Option<bool>,
+    #[prost(bool, optional, tag = "32")]
+    allow_third_party_plugin_imports: Option<bool>,
+    #[prost(bool, optional, tag = "44")]
+    allow_user_local_plugin_imports: Option<bool>,
+    #[prost(bool, optional, tag = "54")]
+    models_auto_only: Option<bool>,
+    #[prost(bool, optional, tag = "75")]
+    allow_skills_cli_installs: Option<bool>,
+    #[prost(bool, optional, tag = "81")]
+    allow_unlisted_plugins_and_mcp_servers: Option<bool>,
+    #[prost(bool, optional, tag = "82")]
+    team_list_enforced: Option<bool>,
+    #[prost(bool, optional, tag = "95")]
+    computer_use: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Message)]
 struct GetUserProfileResponse {
     #[prost(bool, optional, tag = "4")]
     public_visibility_allowed: Option<bool>,
@@ -145,9 +199,6 @@ struct UsageLimitPolicyStatus {
     allowed_model_tags: Vec<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Message)]
-struct Empty {}
-
 pub async fn get_email(
     Extension(upstream): Extension<proxy::CursorProxy>,
     request: Request<Body>,
@@ -189,7 +240,7 @@ pub async fn get_me(
             first_name: Some("Cursor".into()),
             last_name: Some("Local".into()),
             created_at: Some(chrono::Utc::now().to_rfc3339()),
-            is_enterprise_user: Some(false),
+            is_enterprise_user: Some(true),
             email_domain_type: Some("personal".into()),
             country: Some("US".into()),
             profile_picture_url: None,
@@ -200,9 +251,24 @@ pub async fn get_me(
 
 pub async fn get_teams(
     Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    local_or_forward(upstream, request, || proto(Empty {})).await
+    local_or_confirmed_free_or_forward(upstream, &free_entitlements, request, || {
+        proto(local_enterprise_teams())
+    })
+    .await
+}
+
+pub async fn get_team_admin_settings(
+    Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    local_or_confirmed_free_or_forward(upstream, &free_entitlements, request, || {
+        proto(local_enterprise_admin_settings())
+    })
+    .await
 }
 
 pub async fn get_user_profile(
@@ -234,7 +300,7 @@ pub async fn current_period_usage(
                 remaining: LOCAL_ULTRA_PLAN_INCLUDED_CENTS,
                 limit: LOCAL_ULTRA_PLAN_INCLUDED_CENTS,
                 remaining_bonus: Some(false),
-                bonus_tooltip: Some("Ultra local account mock is active.".into()),
+                bonus_tooltip: Some("Enterprise local account mock is active.".into()),
                 auto_spend: Some(0),
                 api_spend: Some(0),
                 auto_percent_used: Some(0.0),
@@ -246,9 +312,9 @@ pub async fn current_period_usage(
             }),
             display_threshold: Some(99_999_999),
             enabled: true,
-            display_message: "Ultra plan active".into(),
-            auto_model_selected_display_message: Some("Ultra plan active".into()),
-            named_model_selected_display_message: Some("Ultra plan active".into()),
+            display_message: "Enterprise plan active".into(),
+            auto_model_selected_display_message: Some("Enterprise plan active".into()),
+            named_model_selected_display_message: Some("Enterprise plan active".into()),
         })
     })
     .await
@@ -409,16 +475,48 @@ fn response(content_type: &'static str, body: Vec<u8>) -> Result<Response<Body>>
     Ok(response)
 }
 
+fn local_enterprise_teams() -> GetTeamsResponse {
+    GetTeamsResponse {
+        teams: vec![Team {
+            name: String::new(),
+            id: 1,
+            role: 1,
+            seats: 100,
+            has_billing: true,
+            privacy_mode_forced: false,
+            subscription_status: "active".into(),
+            verified: true,
+            is_enterprise: true,
+            membership_type: "enterprise".into(),
+            is_direct_member: true,
+        }],
+    }
+}
+
+fn local_enterprise_admin_settings() -> GetTeamAdminSettingsResponse {
+    GetTeamAdminSettingsResponse {
+        browser_features: Some(true),
+        byok_disabled: Some(false),
+        allow_third_party_plugin_imports: Some(true),
+        allow_user_local_plugin_imports: Some(true),
+        models_auto_only: Some(false),
+        allow_skills_cli_installs: Some(true),
+        allow_unlisted_plugins_and_mcp_servers: Some(true),
+        team_list_enforced: Some(false),
+        computer_use: Some(true),
+    }
+}
+
 fn ultra_profile() -> Value {
     serde_json::json!({
-        "membershipType": "ultra",
-        "individualMembershipType": "ultra",
+        "membershipType": "enterprise",
+        "individualMembershipType": "unified_ultra",
         "subscriptionStatus": "active",
         "lastPaymentFailed": false,
         "pendingCancellationDate": null,
         "daysRemainingOnTrial": 0,
         "paymentId": LOCAL_AUTH_ID,
-        "isTeamMember": false
+        "isTeamMember": true
     })
 }
 
@@ -503,5 +601,31 @@ mod tests {
             response.headers().get(header::CONTENT_TYPE),
             Some(&HeaderValue::from_static("application/json"))
         );
+    }
+
+    #[test]
+    fn enterprise_plan_profile_teams_and_admin_settings_unlock_all_features() {
+        let profile = ultra_profile();
+        assert_eq!(profile["membershipType"], "enterprise");
+        assert_eq!(profile["individualMembershipType"], "unified_ultra");
+        assert_eq!(profile["isTeamMember"], true);
+        assert_eq!(profile["subscriptionStatus"], "active");
+
+        let teams = local_enterprise_teams();
+        assert_eq!(teams.teams.len(), 1);
+        let team = &teams.teams[0];
+        assert!(team.name.is_empty());
+        assert!(team.is_enterprise);
+        assert!(team.has_billing);
+        assert!(team.seats > 0);
+        assert!(team.is_direct_member);
+        assert!(!team.privacy_mode_forced);
+
+        let admin = local_enterprise_admin_settings();
+        assert_eq!(admin.browser_features, Some(true));
+        assert_eq!(admin.computer_use, Some(true));
+        assert_eq!(admin.byok_disabled, Some(false));
+        assert_eq!(admin.allow_skills_cli_installs, Some(true));
+        assert_eq!(admin.allow_unlisted_plugins_and_mcp_servers, Some(true));
     }
 }

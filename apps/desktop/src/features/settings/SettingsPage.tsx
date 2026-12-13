@@ -43,6 +43,7 @@ import { PageShell } from "../../shell/PageShell";
 import { LegacyModelImport } from "../models/LegacyModelImport";
 import { AppLifecycleSettingsCard } from "./AppLifecycleSettingsCard";
 import { CommitSettingsCard } from "./CommitSettingsCard";
+import { CursorRuntimeSettingsCard } from "./CursorRuntimeSettingsCard";
 import { CursorTtsSettingsCard } from "./CursorTtsSettingsCard";
 import { ExternalApiSettingsCard } from "./ExternalApiSettingsCard";
 import { ImageGenerationSettingsCard } from "./ImageGenerationSettingsCard";
@@ -400,7 +401,7 @@ export function SettingsPage() {
                   <div className="grid gap-4 sm:grid-cols-2">
                     <FormField
                       label={t("代理端口")}
-                      hint={t("Cursor 使用的本地代理端口；填写 0 时启动时随机选择。")}
+                      hint={t("Grok Build 使用的本地代理端口；填写 0 时启动时随机选择。")}
                     >
                       <Input
                         mono
@@ -487,6 +488,7 @@ export function SettingsPage() {
               </div>
             )}
 
+            <CursorRuntimeSettingsCard />
             <ImageGenerationSettingsCard />
             <CursorTtsSettingsCard />
             <CommitSettingsCard />

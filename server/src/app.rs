@@ -71,16 +71,48 @@ impl App {
             plugins.clone(),
             crate::config::managed_data_dir()?.join("rules"),
         );
-        let control = control::ControlService::new(
+        let pricing_catalog =
+            crate::model::OfficialPricingCatalog::load(store.clone(), clients.clone()).await;
+        pricing_catalog.spawn_background_sync();
+        let updater = crate::cursor::services::app_update::AppUpdateService::new(
+            config.app_version.clone(),
+            clients.clone(),
+        );
+        let quotas = crate::cursor::services::provider_quotas::ProviderQuotaService::new(
+            store.clone(),
+            clients.clone(),
+        );
+        let control = control::ControlService::with_services(
             store.clone(),
             provider,
             plugin_runtime,
             plugins,
             clients.clone(),
             config.app_version.clone(),
+            pricing_catalog.clone(),
+            quotas.clone(),
+            updater.clone(),
         )?;
         let harness = control.cursor_harness().clone();
-        let mut router = api::router(registry.clone(), clients)?.merge(byok);
+        let startup_store = store.clone();
+        tokio::spawn(async move {
+            if let Err(error) = crate::local_app::magpie::sync_magpie_provider(&startup_store).await
+            {
+                tracing::debug!(%error, "startup Magpie auto-discovery skipped");
+            }
+            if let Err(error) = crate::local_app::cpamc::sync_cpamc_provider(&startup_store).await {
+                tracing::debug!(%error, "startup CPAMC auto-discovery skipped");
+            }
+        });
+        let mut router = api::router_with_services(
+            registry.clone(),
+            clients,
+            config.app_version.clone(),
+            updater,
+            quotas,
+            pricing_catalog,
+        )?
+        .merge(byok);
         router = match &config.console {
             Some(ConsoleSource::Directory(directory)) => {
                 router.merge(control::web_router(control.clone(), directory))

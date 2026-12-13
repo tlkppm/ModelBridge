@@ -15,16 +15,19 @@ use crate::{
         run_sse,
     },
     cursor::{
+        inference::{self, side_tools},
         protocol::{
             connect,
             proto::{agent::v1 as agent, aiserver::v1 as ai},
         },
         services::{
-            account, analytics, commit_message, compatibility, entitlement::FreeEntitlementCache,
-            knowledge, model_catalog, server_config, tab,
+            account, analytics, app_update, commit_message, compatibility,
+            entitlement::FreeEntitlementCache, knowledge, model_catalog, notices, plan_usage,
+            provider_quotas, server_config, tab,
         },
         transport::{TransportParent, TransportRegistry, TransportRoute, UpstreamKind},
     },
+    model::OfficialPricingCatalog,
     Result,
 };
 
@@ -32,15 +35,79 @@ pub fn router(
     registry: TransportRegistry,
     clients: crate::network::NetworkClients,
 ) -> Result<Router> {
-    let proxy = CursorProxy::cursor(clients);
-    let knowledge = knowledge::KnowledgeService::managed()?;
-    Ok(router_with_proxy(registry, proxy, knowledge))
+    router_with_version(registry, clients, env!("CARGO_PKG_VERSION").to_owned())
 }
 
+pub fn router_with_version(
+    registry: TransportRegistry,
+    clients: crate::network::NetworkClients,
+    app_version: String,
+) -> Result<Router> {
+    let updater = app_update::AppUpdateService::new(app_version.clone(), clients.clone());
+    let quotas =
+        provider_quotas::ProviderQuotaService::new(registry.store().clone(), clients.clone());
+    let pricing_catalog = OfficialPricingCatalog::empty(registry.store().clone(), clients.clone());
+    router_with_services(
+        registry,
+        clients,
+        app_version,
+        updater,
+        quotas,
+        pricing_catalog,
+    )
+}
+
+pub fn router_with_services(
+    registry: TransportRegistry,
+    clients: crate::network::NetworkClients,
+    app_version: String,
+    updater: app_update::AppUpdateService,
+    quotas: provider_quotas::ProviderQuotaService,
+    pricing_catalog: OfficialPricingCatalog,
+) -> Result<Router> {
+    let proxy = CursorProxy::cursor(clients);
+    let knowledge = knowledge::KnowledgeService::managed()?;
+    Ok(router_with_proxy_and_services(
+        registry,
+        proxy,
+        knowledge,
+        notices::NoticesConfig::new(app_version),
+        updater,
+        quotas,
+        pricing_catalog,
+    ))
+}
+
+#[cfg(test)]
 fn router_with_proxy(
     registry: TransportRegistry,
     proxy: CursorProxy,
     knowledge_service: knowledge::KnowledgeService,
+) -> Router {
+    let clients = crate::network::NetworkClients::new(registry.store().clone());
+    let updater = app_update::AppUpdateService::new(env!("CARGO_PKG_VERSION"), clients.clone());
+    let quotas =
+        provider_quotas::ProviderQuotaService::new(registry.store().clone(), clients.clone());
+    let pricing_catalog = OfficialPricingCatalog::empty(registry.store().clone(), clients);
+    router_with_proxy_and_services(
+        registry,
+        proxy,
+        knowledge_service,
+        notices::NoticesConfig::new(env!("CARGO_PKG_VERSION")),
+        updater,
+        quotas,
+        pricing_catalog,
+    )
+}
+
+fn router_with_proxy_and_services(
+    registry: TransportRegistry,
+    proxy: CursorProxy,
+    knowledge_service: knowledge::KnowledgeService,
+    notices_config: notices::NoticesConfig,
+    updater: app_update::AppUpdateService,
+    quotas: provider_quotas::ProviderQuotaService,
+    pricing_catalog: OfficialPricingCatalog,
 ) -> Router {
     let web_cache = registry.web_cache().router();
     let free_entitlements = FreeEntitlementCache::default();
@@ -49,7 +116,35 @@ fn router_with_proxy(
         .route("/agent.v1.AgentService/RunSSE", post(run_sse_handler))
         .route(
             "/aiserver.v1.InferenceService/RunInferenceSSE",
-            post(upstream_bidi_sse_handler),
+            post(run_inference_sse_handler),
+        )
+        .route(
+            side_tools::RUN_WEB_SEARCH_PATH,
+            post(side_tools::run_web_search),
+        )
+        .route(
+            side_tools::RUN_WEB_FETCH_PATH,
+            post(side_tools::run_web_fetch),
+        )
+        .route(
+            side_tools::RUN_GENERATE_IMAGE_PATH,
+            post(side_tools::run_generate_image),
+        )
+        .route(
+            side_tools::RUN_DESCRIBE_IMAGE_PATH,
+            post(side_tools::run_describe_image),
+        )
+        .route(
+            side_tools::START_IMAGE_PRECAPTION_PATH,
+            post(side_tools::start_image_precaption),
+        )
+        .route(
+            side_tools::RECORD_FOLLOWUP_CLASSIFICATION_PATH,
+            post(side_tools::record_telemetry),
+        )
+        .route(
+            side_tools::RECORD_POST_TURN_LABELING_PATH,
+            post(side_tools::record_telemetry),
         )
         .route(
             "/aiserver.v1.AiService/StreamSttSSE",
@@ -142,17 +237,47 @@ fn router_with_proxy(
             post(account::get_teams),
         )
         .route(
+            "/aiserver.v1.DashboardService/GetTeamAdminSettings",
+            post(account::get_team_admin_settings),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam",
+            post(account::get_team_admin_settings),
+        )
+        .route(
             "/aiserver.v1.DashboardService/GetUserProfile",
             post(account::get_user_profile),
         )
         .route(
-            "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
-            post(account::current_period_usage),
+            plan_usage::GET_PLAN_INFO_PATH,
+            post(plan_usage::get_plan_info),
+        )
+        .route(
+            plan_usage::GET_CURRENT_PERIOD_USAGE_PATH,
+            post(plan_usage::current_period_usage),
+        )
+        .route(
+            plan_usage::GET_MONTHLY_BILLING_CYCLE_PATH,
+            post(plan_usage::get_monthly_billing_cycle),
+        )
+        .route(
+            plan_usage::GET_AGGREGATED_USAGE_EVENTS_PATH,
+            post(plan_usage::get_aggregated_usage_events),
+        )
+        .route(
+            plan_usage::GET_DAILY_SPEND_BY_CATEGORY_PATH,
+            post(plan_usage::get_daily_spend_by_category),
         )
         .route(
             "/aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants",
             post(account::usage_limit_status),
         )
+        .route(notices::GET_NOTICES_PATH, post(notices::get_notices))
+        .route(
+            notices::MARK_AD_AS_SEEN_PATH,
+            post(notices::mark_ad_as_seen),
+        )
+        .route("/updates/{*rest}", get(app_update::check_cursor_updates))
         .route(
             "/aiserver.v1.AiService/KnowledgeBaseAdd",
             post(knowledge::add),
@@ -183,6 +308,10 @@ fn router_with_proxy(
         .layer(Extension(proxy))
         .layer(Extension(knowledge_service))
         .layer(Extension(free_entitlements))
+        .layer(Extension(notices_config))
+        .layer(Extension(updater))
+        .layer(Extension(quotas))
+        .layer(Extension(pricing_catalog))
         .layer(axum::middleware::from_fn(diagnostics::log_request))
         .with_state(registry)
         .merge(web_cache)
@@ -274,8 +403,49 @@ async fn run_sse_handler(
                 }
             }
         }
+        crate::cursor::transport::TransportRoute::LocalInference => Err(crate::Error::Protocol(
+            "Agent stream cannot reuse a RunInference request_id".into(),
+        )),
         crate::cursor::transport::TransportRoute::Health => Err(crate::Error::Protocol(
             "Agent stream cannot reuse a Health request_id".into(),
+        )),
+    }
+}
+
+async fn run_inference_sse_handler(
+    State(registry): State<TransportRegistry>,
+    Extension(proxy): Extension<CursorProxy>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    let (parts, body) = buffered(request).await?;
+    let request: ai::BidiRequestId = connect::decode_unary(&body)?;
+    tracing::Span::current().record("request_id", request.request_id.as_str());
+    tracing::info!("Cursor diagnostic: waiting for RunInferenceSSE route");
+    let route = registry.wait_route(&request.request_id).await;
+    match route {
+        TransportRoute::LocalInference => {
+            tracing::info!(
+                route = "local_inference",
+                "Cursor diagnostic: RunInferenceSSE route selected"
+            );
+            run_sse::stream_inference(&registry, &request.request_id).await
+        }
+        TransportRoute::Upstream(route) if route.kind == UpstreamKind::Inference => {
+            tracing::info!(
+                route = "upstream_inference",
+                "Cursor diagnostic: RunInferenceSSE route selected"
+            );
+            let guard =
+                run_sse::UpstreamRunGuard::new(registry, request.request_id, route.generation);
+            let response = proxy::forward(
+                Extension(proxy),
+                Request::from_parts(parts, Body::from(body)),
+            )
+            .await?;
+            Ok(run_sse::upstream(guard, response, None))
+        }
+        _ => Err(crate::Error::Protocol(
+            "RunInference stream cannot reuse another service's request_id".into(),
         )),
     }
 }
@@ -361,12 +531,44 @@ async fn bidi_handler(
         health_diagnostic::append(&registry, &request).await?;
         return Ok(append_response());
     }
+    if let Some(handle) = registry.local_inference(request_id).await {
+        let payload = bidi::payload_bytes(&request)?;
+        handle.append(request.append_seqno, payload).await?;
+        return Ok(append_response());
+    }
     if registry.local(request_id).await.is_none() {
         if let Some(route) = registry.upstream_route(request_id).await {
             return forward_upstream_bidi(&registry, route.kind, proxy, &request, parts, body)
                 .await;
         }
-        if bidi::is_inference_run(&request) {
+        if let Some((payload, run_request)) = bidi::decode_inference_run_request(&request) {
+            let model_id = run_request
+                .requested_model
+                .as_ref()
+                .map(|model| model.model_id.as_str())
+                .unwrap_or_default();
+            if inference::is_local_model_id(model_id, registry.store()).await? {
+                tracing::info!(
+                    request_id,
+                    model_id,
+                    "routing Cursor RunInference to BYOK provider"
+                );
+                let handle = registry.open_local_inference(request_id).await?;
+                handle.append(request.append_seqno, payload).await?;
+                return Ok(append_response());
+            }
+            tracing::info!(
+                request_id,
+                model_id,
+                "routing Cursor RunInference to Cursor upstream"
+            );
+            let route = registry
+                .mark_upstream(request_id, UpstreamKind::Inference)
+                .await?;
+            return forward_upstream_bidi(&registry, route.kind, proxy, &request, parts, body)
+                .await;
+        }
+        if bidi::is_inference_resume(&request) {
             let route = registry
                 .mark_upstream(request_id, UpstreamKind::Inference)
                 .await?;
@@ -389,6 +591,13 @@ async fn bidi_handler(
             Ok(crate::cursor::transport::TransportRoute::Health) => {
                 health_diagnostic::append(&registry, &request).await?;
                 return Ok(append_response());
+            }
+            Ok(TransportRoute::LocalInference) => {
+                if let Some(handle) = registry.local_inference(request_id).await {
+                    let payload = bidi::payload_bytes(&request)?;
+                    handle.append(request.append_seqno, payload).await?;
+                    return Ok(append_response());
+                }
             }
             Ok(TransportRoute::Upstream(route)) => {
                 return forward_upstream_bidi(&registry, route.kind, proxy, &request, parts, body)

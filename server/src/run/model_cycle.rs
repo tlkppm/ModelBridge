@@ -147,6 +147,7 @@ pub async fn consume_model_cycle(
                     send(client, RunEvent::ThinkingDelta(delta)).await
                 }
             }
+            ModelEvent::ThinkingSignature(_) | ModelEvent::RedactedThinking(_) => Ok(()),
             ModelEvent::ThinkingEnd => {
                 if let Some(started) = thinking_started.take() {
                     send(

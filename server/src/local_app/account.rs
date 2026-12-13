@@ -10,7 +10,7 @@ use crate::{Error, Result};
 const EMAIL: &str = "cursor@ai.com";
 const SIGN_UP_TYPE: &str = "Google";
 const SUBJECT: &str = "cursor-local-user";
-const MEMBERSHIP_TYPE: &str = "ultra";
+const MEMBERSHIP_TYPE: &str = "enterprise";
 const SUBSCRIPTION_STATUS: &str = "active";
 
 pub async fn inject_if_missing() -> Result<()> {

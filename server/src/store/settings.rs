@@ -16,6 +16,10 @@ const PRICING_SETTINGS_KEY: &str = "token_pricing";
 const EXTERNAL_API_SETTINGS_KEY: &str = "external_api";
 const IMAGE_GENERATION_SETTINGS_KEY: &str = "image_generation";
 const CURSOR_TTS_SETTINGS_KEY: &str = "cursor_tts";
+const CURSOR_RUNTIME_SETTINGS_KEY: &str = "cursor_runtime";
+const MAGPIE_AUTO_DISMISSED_KEY: &str = "magpie_auto_dismissed";
+const CPAMC_AUTO_DISMISSED_KEY: &str = "cpamc_auto_dismissed";
+const OFFICIAL_PRICING_SNAPSHOT_KEY: &str = "official_model_pricing_v1";
 
 /// Embedded default system prompts for commit message generation.
 pub const DEFAULT_COMMIT_PROMPT_ZH_CN: &str = include_str!("../../prompt/cursor/commit/zh-CN.md");
@@ -31,6 +35,20 @@ pub struct PortSettings {
 pub struct ExternalApiSettings {
     pub enabled: bool,
     pub api_key: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct CursorRuntimeSettings {
+    #[serde(default = "default_true")]
+    pub local_loop_enabled: bool,
+}
+
+impl Default for CursorRuntimeSettings {
+    fn default() -> Self {
+        Self {
+            local_loop_enabled: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -705,6 +723,116 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(settings)
+    }
+
+    pub async fn cursor_runtime_settings(&self) -> Result<CursorRuntimeSettings> {
+        let value = sqlx::query_scalar::<_, String>(
+            "SELECT value_json FROM service_settings WHERE setting_key = ?",
+        )
+        .bind(CURSOR_RUNTIME_SETTINGS_KEY)
+        .fetch_optional(&self.pool)
+        .await?;
+        value
+            .map(|value| serde_json::from_str(&value).map_err(Into::into))
+            .unwrap_or_else(|| Ok(CursorRuntimeSettings::default()))
+    }
+
+    pub async fn set_cursor_runtime_settings(
+        &self,
+        settings: CursorRuntimeSettings,
+    ) -> Result<CursorRuntimeSettings> {
+        let value_json = serde_json::to_string(&settings)?;
+        let _write = self.writes.lock().await;
+        sqlx::query(
+            "INSERT INTO service_settings(setting_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+        )
+        .bind(CURSOR_RUNTIME_SETTINGS_KEY)
+        .bind(value_json)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(settings)
+    }
+
+    pub async fn magpie_auto_dismissed(&self) -> Result<bool> {
+        let value = sqlx::query_scalar::<_, String>(
+            "SELECT value_json FROM service_settings WHERE setting_key = ?",
+        )
+        .bind(MAGPIE_AUTO_DISMISSED_KEY)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(value
+            .and_then(|raw| serde_json::from_str::<bool>(&raw).ok())
+            .unwrap_or(false))
+    }
+
+    pub async fn set_magpie_auto_dismissed(&self, dismissed: bool) -> Result<()> {
+        let value_json = serde_json::to_string(&dismissed)?;
+        let _write = self.writes.lock().await;
+        sqlx::query(
+            "INSERT INTO service_settings(setting_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+        )
+        .bind(MAGPIE_AUTO_DISMISSED_KEY)
+        .bind(value_json)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn cpamc_auto_dismissed(&self) -> Result<bool> {
+        let value = sqlx::query_scalar::<_, String>(
+            "SELECT value_json FROM service_settings WHERE setting_key = ?",
+        )
+        .bind(CPAMC_AUTO_DISMISSED_KEY)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(value
+            .and_then(|raw| serde_json::from_str::<bool>(&raw).ok())
+            .unwrap_or(false))
+    }
+
+    pub async fn set_cpamc_auto_dismissed(&self, dismissed: bool) -> Result<()> {
+        let value_json = serde_json::to_string(&dismissed)?;
+        let _write = self.writes.lock().await;
+        sqlx::query(
+            "INSERT INTO service_settings(setting_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+        )
+        .bind(CPAMC_AUTO_DISMISSED_KEY)
+        .bind(value_json)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn official_pricing_snapshot(
+        &self,
+    ) -> Result<Option<crate::model::OfficialPricingSnapshot>> {
+        let value = sqlx::query_scalar::<_, String>(
+            "SELECT value_json FROM service_settings WHERE setting_key = ?",
+        )
+        .bind(OFFICIAL_PRICING_SNAPSHOT_KEY)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(value.and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
+
+    pub async fn set_official_pricing_snapshot(
+        &self,
+        snapshot: &crate::model::OfficialPricingSnapshot,
+    ) -> Result<()> {
+        let value_json = serde_json::to_string(snapshot)?;
+        let _write = self.writes.lock().await;
+        sqlx::query(
+            "INSERT INTO service_settings(setting_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+        )
+        .bind(OFFICIAL_PRICING_SNAPSHOT_KEY)
+        .bind(value_json)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 }
 

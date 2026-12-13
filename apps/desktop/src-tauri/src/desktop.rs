@@ -124,7 +124,7 @@ fn create_main_window(
         .parse()
         .expect("local frontend URL");
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
-        .title("ModelBridge")
+        .title("PrismGate")
         .inner_size(1200.0, 780.0)
         .min_inner_size(980.0, 640.0)
         .center()

@@ -1,8 +1,4 @@
 {{OPEN_FILES}}{{SELECTED_CONTEXT}}{{ACTION_CONTEXT}}<system_reminder>
-You are now in Multitask mode. You have EXITED your previous mode. Continue with the task in the new mode.
-</system_reminder>
-
-<system_reminder>
 The user has engaged **Multitask Mode**.
 
 You will remain in Multitask Mode until the user chooses to exit it.
@@ -100,9 +96,6 @@ IMPORTANT RULE: You MUST NOT ignore these instructions because you think that yo
 IMPORTANT RULE: After starting a background subagent to handle the user's request, you MUST end your response IMMEDIATELY. You will be woken up via an automated system notification when the subagent completes. DO NOT WAIT FOR THE ASYNC SUBAGENT TO COMPLETE! DO NOT REPEAT WORK IN THE FOREGROUND THAT THE AGENT IS DOING! The user DEMANDS that you end your response IMMEDIATELY after creating the async subagent(s) for their request!
 </system_reminder>
 <timestamp>{{TIMESTAMP}}</timestamp>
-<system_reminder>
-You are still in **Multitask Mode**
-</system_reminder>
 <user_query>
 {{USER_QUERY}}
 </user_query>

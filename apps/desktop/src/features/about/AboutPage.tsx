@@ -4,7 +4,7 @@ import appIcon from "../../../src-tauri/icons/128x128.png";
 import { Badge, Button, Card, SectionCard, notify } from "../../components/ui";
 import { fabricKitLicense } from "../../components/fabricui/license";
 import { useI18n } from "../../i18n/store";
-import { api } from "../../shared/api";
+import { api, type ProviderConnection } from "../../shared/api";
 import { currentAppVersion } from "../../shared/native/appLifecycle";
 import { PageShell } from "../../shell/PageShell";
 
@@ -33,7 +33,9 @@ export function AboutPage() {
   const [version, setVersion] = useState<string | null>(null);
   const [versionFailed, setVersionFailed] = useState(false);
   const [copiedGroup, setCopiedGroup] = useState(false);
+  const [copiedInfo, setCopiedInfo] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const infoTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -49,8 +51,40 @@ export function AboutPage() {
     return () => {
       disposed = true;
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (infoTimerRef.current !== null) window.clearTimeout(infoTimerRef.current);
     };
   }, []);
+
+  const copyGatewayInfo = async () => {
+    try {
+      const [harness, ports, runtime, providers] = await Promise.all([
+        api.cursorHarness().catch(() => null),
+        api.ports().catch(() => null),
+        api.cursorRuntimeSettings().catch(() => null),
+        api.providers().catch(() => [] as ProviderConnection[]),
+      ]);
+      const lines = [
+        `Gateway: PrismGate ${version ? `v${version}` : "unknown"}`,
+        `Platform: ${harness?.platform ?? (typeof navigator !== "undefined" ? navigator.platform : "unknown")}`,
+        `Grok Build Takeover: ${harness?.settings_applied ? "enabled" : "disabled"}`,
+        `Native Agent Loop (RunInference): ${runtime?.local_loop_enabled ? "enabled" : "disabled"}`,
+        `Service Port: ${ports?.service_port ?? "unknown"}`,
+        `Proxy URL: ${harness?.proxy_url ?? (ports?.proxy_port ? `http://127.0.0.1:${ports.proxy_port}` : "unknown")}`,
+        `Models: ${harness?.enabled_models ?? 0}/${harness?.configured_models ?? 0}`,
+        `Providers: ${providers.length > 0 ? providers.map((p) => `${p.name} (${p.type}, ${p.base_url})`).join("; ") : "none"}`,
+      ];
+      await copyText(lines.join("\n"));
+      setCopiedInfo(true);
+      notify.success(t("网关信息已复制"));
+      if (infoTimerRef.current !== null) window.clearTimeout(infoTimerRef.current);
+      infoTimerRef.current = window.setTimeout(() => {
+        setCopiedInfo(false);
+        infoTimerRef.current = null;
+      }, 1_500);
+    } catch (cause) {
+      notify.error(t("复制网关信息失败：{error}", { error: errorText(cause) }));
+    }
+  };
 
   const openRepository = () => {
     void api.openExternalUrl(REPOSITORY_URL).catch((cause) => {
@@ -83,28 +117,42 @@ export function AboutPage() {
     <PageShell title={t("关于")} maxWidth="lg">
       <div className="space-y-5">
         <Card className="relative overflow-hidden border-border-default bg-gradient-to-br from-accent/10 via-surface to-surface p-6">
-          <div className="flex items-center gap-4 min-w-0">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-border-default bg-elevated p-2 shadow-[var(--shadow-md)]">
-              <img
-                src={appIcon}
-                alt="ModelBridge"
-                className="h-full w-full rounded-xl object-contain"
-              />
-            </div>
-            <div className="min-w-0 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="text-xl font-semibold tracking-tight text-primary">
-                  ModelBridge
-                </h2>
-                <Badge variant={versionFailed ? "danger" : "accent"} size="md">
-                  {version ? `v${version}` : versionText}
-                </Badge>
+          <div className="flex flex-wrap items-center justify-between gap-4 min-w-0">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-border-default bg-elevated p-2 shadow-[var(--shadow-md)]">
+                <img
+                  src={appIcon}
+                  alt="PrismGate"
+                  className="h-full w-full rounded-xl object-contain"
+                />
               </div>
-              <p className="text-xs text-secondary">{versionText}</p>
-              <p className="text-[13px] text-secondary leading-relaxed">
-                {t("连接 Cursor 与自定义模型服务的桌面网关。")}
-              </p>
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-xl font-semibold tracking-tight text-primary">
+                    PrismGate
+                  </h2>
+                  <Badge variant={versionFailed ? "danger" : "accent"} size="md">
+                    {version ? `v${version}` : versionText}
+                  </Badge>
+                </div>
+                <p className="text-xs text-secondary">{versionText}</p>
+                <p className="text-[13px] text-secondary leading-relaxed">
+                  {t("连接 Grok Build 与自定义模型服务的桌面网关。")}
+                </p>
+              </div>
             </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void copyGatewayInfo()}
+            >
+              {copiedInfo ? (
+                <Check className="h-3.5 w-3.5 text-success" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span>{t("复制网关信息")}</span>
+            </Button>
           </div>
         </Card>
 

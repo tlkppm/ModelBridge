@@ -194,7 +194,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "98bb57a9ade7f1a572c5c5fe77a905a129d28ecfd42b8d318250f6486b09e1ec",
+        "34c12138f9b728ef67d1cd0576824c763385819bc053969420b7f8f8b3844060",
     );
     assert_mode(
         &assets,
@@ -216,7 +216,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "9a7e0f9e0bd8ef0af01032fa311686f72c42ec260e3057f6fae5e68f5ed36fb8",
+        "22f2e86c022bbc76582db06b9573b7f25d27db4ae763ed9a84997ddc2cd229e3",
     );
     assert_mode(
         &assets,
@@ -240,7 +240,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "98bb57a9ade7f1a572c5c5fe77a905a129d28ecfd42b8d318250f6486b09e1ec",
+        "34c12138f9b728ef67d1cd0576824c763385819bc053969420b7f8f8b3844060",
     );
     assert_mode(
         &assets,
@@ -266,7 +266,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "976b309dd91e314d4916439ebb9da8995751d011532e39934a1da7593dc78ccb",
+        "634e1e6075ba5c08292ec2c97b7c5e91c769d6bf849a43c2937d32fc673b20a6",
     );
     assert_mode(
         &assets,
@@ -293,7 +293,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "6de1ee86a131ca093c7143f54fffcba2fc14b32ff45fd6f5e0df1347058ad744",
+        "cc45f3f3b1cdd9b113466da544d6c8bc91403cb704eee37800c2adeff3ca8e06",
     );
     assert_mode(
         &assets,
@@ -303,7 +303,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
     );
     assert_eq!(
         schema_digest(&assets.mode(Mode::Agent).tools),
-        "282a1dff7957090d0a75eac4a46474ac7cffa1b0937bdf97354544e729bb15c2"
+        "3883be4befa803232a8265f760b345004da9f84c2f412bdbee0f6902373b2694"
     );
     let task = assets
         .mode(Mode::Agent)
@@ -370,7 +370,10 @@ fn every_captured_mode_owns_and_renders_its_runtime_template() {
         ("DEBUG_SESSION_ID", "session".into()),
     ]);
     for (mode, marker) in [
-        (Mode::Agent, "You are still in **Agent Mode**"),
+        (
+            Mode::Agent,
+            "<timestamp>Sunday, Aug 16, 2026, 11:31 PM (UTC+8)</timestamp>",
+        ),
         (Mode::Ask, "Ask mode is active."),
         (Mode::Plan, "Plan mode is active."),
         (Mode::Debug, "You are now in **DEBUG MODE**"),

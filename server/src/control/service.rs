@@ -18,19 +18,21 @@ use super::ads::{
 };
 
 use crate::{
+    cursor::services::{app_update::AppUpdateService, provider_quotas::ProviderQuotaService},
     local_app::CursorHarness,
     model::{
         ContentPart, CursorRunTraceArtifact, CursorRunTraceSummary, LlmCallRequest,
         LlmCallResponseChunk, LlmCallSummary, ModelConfig, ModelConfigInput, ModelInvocation,
-        ModelRequest, ModelSpec, ModelType, Overview, ProjectedContent, ProjectedMessage,
-        PromptSpec, ProviderType, Role,
+        ModelRequest, ModelSpec, ModelType, OfficialPricingCatalog, Overview, ProjectedContent,
+        ProjectedMessage, PromptSpec, ProviderType, Role,
     },
     plugin::{PluginDescriptor, PluginRegistry, PluginRuntime, PluginRuntimeStatus},
     provider::{is_valid_response_event, ModelEvent, Provider},
     store::{
-        CommitSettings, CursorTtsSettings, DesktopSettings, ExternalApiSettings, PortSettings,
-        ProviderConnection, ProviderConnectionInput, ProxySettings, ProxySettingsInput,
-        StatisticsStorage, Store, TabSettings, TokenPricingSettings,
+        CommitSettings, CursorRuntimeSettings, CursorTtsSettings, DesktopSettings,
+        ExternalApiSettings, PortSettings, ProviderConnection, ProviderConnectionInput,
+        ProxySettings, ProxySettingsInput, StatisticsStorage, Store, TabSettings,
+        TokenPricingSettings,
     },
     Error, Result,
 };
@@ -44,6 +46,9 @@ pub struct ControlService {
     plugins: PluginRegistry,
     clients: crate::network::NetworkClients,
     app_version: String,
+    pricing_catalog: OfficialPricingCatalog,
+    quotas: ProviderQuotaService,
+    updater: AppUpdateService,
     model_tests: Arc<Mutex<BTreeMap<String, CancellationToken>>>,
 }
 
@@ -157,6 +162,34 @@ impl ControlService {
         clients: crate::network::NetworkClients,
         app_version: String,
     ) -> Result<Self> {
+        let pricing_catalog = OfficialPricingCatalog::empty(store.clone(), clients.clone());
+        let quotas = ProviderQuotaService::new(store.clone(), clients.clone());
+        let updater = AppUpdateService::new(app_version.clone(), clients.clone());
+        Self::with_services(
+            store,
+            provider,
+            plugin_runtime,
+            plugins,
+            clients,
+            app_version,
+            pricing_catalog,
+            quotas,
+            updater,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_services(
+        store: Store,
+        provider: Arc<dyn Provider>,
+        plugin_runtime: PluginRuntime,
+        plugins: PluginRegistry,
+        clients: crate::network::NetworkClients,
+        app_version: String,
+        pricing_catalog: OfficialPricingCatalog,
+        quotas: ProviderQuotaService,
+        updater: AppUpdateService,
+    ) -> Result<Self> {
         Ok(Self {
             cursor_harness: CursorHarness::new(store.clone())?,
             store,
@@ -165,12 +198,39 @@ impl ControlService {
             plugins,
             clients,
             app_version,
+            pricing_catalog,
+            quotas,
+            updater,
             model_tests: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
 
     pub fn cursor_harness(&self) -> &CursorHarness {
         &self.cursor_harness
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn app_version(&self) -> &str {
+        &self.app_version
+    }
+
+    pub fn pricing_catalog(&self) -> &OfficialPricingCatalog {
+        &self.pricing_catalog
+    }
+
+    pub fn quotas(&self) -> &ProviderQuotaService {
+        &self.quotas
+    }
+
+    pub fn updater(&self) -> &AppUpdateService {
+        &self.updater
+    }
+
+    pub fn clients(&self) -> &crate::network::NetworkClients {
+        &self.clients
     }
 
     pub async fn plugins(&self) -> Vec<PluginDescriptor> {
@@ -351,6 +411,12 @@ impl ControlService {
     }
 
     pub async fn provider_connections(&self) -> Result<Vec<ProviderConnection>> {
+        if let Err(error) = crate::local_app::magpie::sync_magpie_provider(&self.store).await {
+            tracing::debug!(%error, "could not auto-register running Magpie gateway");
+        }
+        if let Err(error) = crate::local_app::cpamc::sync_cpamc_provider(&self.store).await {
+            tracing::debug!(%error, "could not auto-register running CPAMC gateway");
+        }
         self.store.provider_connections().await
     }
 
@@ -358,7 +424,14 @@ impl ControlService {
         &self,
         input: ProviderConnectionInput,
     ) -> Result<ProviderConnection> {
-        self.store.create_provider_connection(&input).await
+        let created = self.store.create_provider_connection(&input).await?;
+        if crate::local_app::magpie::is_magpie_provider(&created) {
+            let _ = self.store.set_magpie_auto_dismissed(false).await;
+        }
+        if crate::local_app::cpamc::is_cpamc_provider(&created) {
+            let _ = self.store.set_cpamc_auto_dismissed(false).await;
+        }
+        Ok(created)
     }
 
     pub async fn update_provider_connection(
@@ -372,7 +445,21 @@ impl ControlService {
     }
 
     pub async fn delete_provider_connection(&self, provider_id: &str) -> Result<()> {
-        self.store.delete_provider_connection(provider_id).await
+        let existing = self.store.provider_connection(provider_id).await?;
+        self.store.delete_provider_connection(provider_id).await?;
+        if existing
+            .as_ref()
+            .is_some_and(crate::local_app::magpie::is_magpie_provider)
+        {
+            let _ = self.store.set_magpie_auto_dismissed(true).await;
+        }
+        if existing
+            .as_ref()
+            .is_some_and(crate::local_app::cpamc::is_cpamc_provider)
+        {
+            let _ = self.store.set_cpamc_auto_dismissed(true).await;
+        }
+        Ok(())
     }
 
     pub async fn overview(
@@ -741,6 +828,17 @@ impl ControlService {
         settings: CursorTtsSettings,
     ) -> Result<CursorTtsSettings> {
         self.store.set_cursor_tts_settings(settings).await
+    }
+
+    pub async fn cursor_runtime_settings(&self) -> Result<CursorRuntimeSettings> {
+        self.store.cursor_runtime_settings().await
+    }
+
+    pub async fn set_cursor_runtime_settings(
+        &self,
+        settings: CursorRuntimeSettings,
+    ) -> Result<CursorRuntimeSettings> {
+        self.store.set_cursor_runtime_settings(settings).await
     }
 
     pub async fn image_generation_settings(

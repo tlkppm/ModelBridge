@@ -40,9 +40,9 @@ export function AppHeader({ platform, nativeDesktop }: AppHeaderProps) {
           </div>
         )}
         {isNativeMac && <div className="w-[68px] shrink-0" aria-hidden="true" />}
-        <div className="flex items-center gap-2" aria-label="ModelBridge">
+        <div className="flex items-center gap-2" aria-label="PrismGate">
           <img src={appIcon} alt="" className="h-[18px] w-[18px] rounded-[5px]" />
-          <span className="text-[13px] font-semibold tracking-tight text-primary">ModelBridge</span>
+          <span className="text-[13px] font-semibold tracking-tight text-primary">PrismGate</span>
           <span className="rounded-full bg-[var(--fabric-raised)] px-2 py-0.5 font-mono text-[11px] font-medium leading-none text-secondary shadow-[var(--fabric-edge)] tabular-nums">
             v{version}
           </span>

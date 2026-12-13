@@ -7,4 +7,4 @@ mod health;
 pub mod proxy;
 mod run_sse;
 
-pub use handlers::router;
+pub use handlers::{router, router_with_services, router_with_version};

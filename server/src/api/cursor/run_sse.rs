@@ -13,12 +13,110 @@ use tokio_stream::StreamExt;
 
 use crate::{
     cursor::{
+        inference::InferenceSessionHandle,
         protocol::connect::{self, END_STREAM_FLAG},
         services::observability::CursorTraceRecorder,
         transport::{TransportHandle, TransportRegistry},
     },
-    Result,
+    Error, Result,
 };
+
+pub async fn stream_inference(
+    registry: &TransportRegistry,
+    request_id: &str,
+) -> Result<Response<Body>> {
+    let handle = registry
+        .local_inference(request_id)
+        .await
+        .ok_or_else(|| Error::Protocol("local RunInference session is unavailable".into()))?;
+    let receiver = handle.subscribe();
+    let trace = Some(handle.trace().clone());
+    if let Some(trace) = &trace {
+        trace.response_started(StatusCode::OK.as_u16());
+    }
+    let body_stream = local_inference_body_stream(receiver, handle, trace);
+    let mut response = Response::new(Body::from_stream(body_stream));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+        .headers_mut()
+        .insert("connect-protocol-version", HeaderValue::from_static("1"));
+    Ok(response)
+}
+
+fn local_inference_body_stream(
+    mut receiver: mpsc::UnboundedReceiver<Bytes>,
+    handle: InferenceSessionHandle,
+    trace: Option<CursorTraceRecorder>,
+) -> impl tokio_stream::Stream<Item = std::result::Result<Bytes, Infallible>> {
+    async_stream::stream! {
+        let mut guard = LocalInferenceGuard::new(handle);
+        let mut trace = TraceStreamSink::new(trace, "byok_inference");
+        while let Some(chunk) = receiver.recv().await {
+            let terminal = is_end_stream_frame(&chunk);
+            trace.chunk(&chunk);
+            if terminal {
+                guard.complete();
+                let error = end_stream_error(&chunk);
+                trace.finish(error);
+            }
+            yield Ok::<Bytes, Infallible>(chunk);
+            if terminal {
+                return;
+            }
+        }
+        guard.complete();
+        trace.finish(None);
+    }
+}
+
+struct LocalInferenceGuard {
+    handle: InferenceSessionHandle,
+    completed: bool,
+    started: Instant,
+}
+
+impl LocalInferenceGuard {
+    fn new(handle: InferenceSessionHandle) -> Self {
+        tracing::info!(
+            request_id = handle.request_id(),
+            "Cursor diagnostic: local inference stream started"
+        );
+        Self {
+            handle,
+            completed: false,
+            started: Instant::now(),
+        }
+    }
+
+    fn complete(&mut self) {
+        tracing::info!(
+            request_id = self.handle.request_id(),
+            elapsed_ms = self.started.elapsed().as_millis(),
+            "Cursor diagnostic: local inference stream completed"
+        );
+        self.completed = true;
+    }
+}
+
+impl Drop for LocalInferenceGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            tracing::warn!(
+                request_id = self.handle.request_id(),
+                elapsed_ms = self.started.elapsed().as_millis(),
+                "Cursor diagnostic: local inference stream dropped before completion"
+            );
+            self.handle.disconnect();
+        }
+    }
+}
 
 pub async fn stream(registry: &TransportRegistry, request_id: &str) -> Result<Response<Body>> {
     let handle = registry.get_or_create(request_id).await?;

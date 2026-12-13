@@ -2,9 +2,9 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use hudsucker::{
-    certificate_authority::RcgenAuthority,
-    hyper::{Request, Uri},
-    rustls::crypto::aws_lc_rs,
+    certificate_authority::{CertificateAuthority, RcgenAuthority},
+    hyper::{header, http::uri::Authority, Request, Response, StatusCode, Uri},
+    rustls::{crypto::aws_lc_rs, ServerConfig},
     Body, HttpContext, HttpHandler, Proxy, RequestOrResponse,
 };
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
@@ -54,7 +54,11 @@ impl ProxyRuntime {
         let listener = bind_proxy_listener(requested_port).await?;
         let address = listener.local_addr()?;
         let (stop, done) = oneshot::channel();
-        let authority = RcgenAuthority::new(ca.issuer, 1_000, aws_lc_rs::default_provider());
+        let authority = Http1Authority(RcgenAuthority::new(
+            ca.issuer,
+            1_000,
+            aws_lc_rs::default_provider(),
+        ));
         let proxy = Proxy::builder()
             .with_listener(listener)
             .with_ca(authority)
@@ -100,6 +104,16 @@ async fn bind_proxy_listener(requested_port: u16) -> Result<TcpListener> {
     }
 }
 
+struct Http1Authority(RcgenAuthority);
+
+impl CertificateAuthority for Http1Authority {
+    async fn gen_server_config(&self, authority: &Authority) -> Arc<ServerConfig> {
+        let mut config = (*self.0.gen_server_config(authority).await).clone();
+        config.alpn_protocols.clear();
+        Arc::new(config)
+    }
+}
+
 #[derive(Clone)]
 struct CursorRelay {
     backend: SocketAddr,
@@ -113,9 +127,26 @@ impl HttpHandler for CursorRelay {
         mut request: Request<Body>,
     ) -> RequestOrResponse {
         let original = request.uri().clone();
+        let host = original.host().unwrap_or_default();
+        if is_cursor_host(host) && is_agent_websocket_upgrade(&request) {
+            tracing::info!(
+                method = %request.method(),
+                path = original.path(),
+                http_version = ?request.version(),
+                "Cursor diagnostic: proxy rejected Cursor agent WebSocket upgrade"
+            );
+            return Response::builder()
+                .status(StatusCode::NOT_IMPLEMENTED)
+                .body(Body::empty())
+                .expect("static WebSocket rejection response is valid")
+                .into();
+        }
         let locally_routed = should_route_locally(original.path(), *self.tab_mode.read());
-        if is_cursor_host(original.host().unwrap_or_default())
+        if is_cursor_host(host)
             && (original.path().starts_with("/agent.v1.")
+                || original
+                    .path()
+                    .starts_with("/aiserver.v1.InferenceService/")
                 || original.path().starts_with("/aiserver.v1.BidiService/"))
         {
             tracing::info!(
@@ -127,7 +158,7 @@ impl HttpHandler for CursorRelay {
                 "Cursor diagnostic: proxy observed Agent request"
             );
         }
-        if is_cursor_host(original.host().unwrap_or_default()) && locally_routed {
+        if is_cursor_host(host) && locally_routed {
             if let Ok(value) = original.to_string().parse() {
                 request.headers_mut().insert(UPSTREAM_URL_HEADER, value);
             }
@@ -168,6 +199,9 @@ pub fn is_cursor_host(host: &str) -> bool {
 }
 
 fn is_local_path(path: &str) -> bool {
+    if path.starts_with("/updates/") {
+        return true;
+    }
     matches!(
         path,
         "/agent.v1.AgentService/RunSSE"
@@ -194,19 +228,43 @@ fn is_local_path(path: &str) -> bool {
             | "/aiserver.v1.AuthService/GetUserMeta"
             | "/aiserver.v1.DashboardService/GetMe"
             | "/aiserver.v1.DashboardService/GetTeams"
+            | "/aiserver.v1.DashboardService/GetTeamAdminSettings"
+            | "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam"
             | "/aiserver.v1.DashboardService/GetUserProfile"
+            | "/aiserver.v1.DashboardService/GetPlanInfo"
             | "/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
+            | "/aiserver.v1.DashboardService/GetMonthlyBillingCycle"
+            | "/aiserver.v1.DashboardService/GetAggregatedUsageEvents"
+            | "/aiserver.v1.DashboardService/GetDailySpendByCategory"
             | "/aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants"
+            | "/aiserver.v1.InAppAdService/GetNotices"
+            | "/aiserver.v1.InAppAdService/MarkAdAsSeen"
             | "/aiserver.v1.AiService/KnowledgeBaseAdd"
             | "/aiserver.v1.AiService/KnowledgeBaseList"
             | "/aiserver.v1.AiService/KnowledgeBaseUpdate"
             | "/aiserver.v1.AiService/KnowledgeBaseRemove"
             | "/aiserver.v1.AiService/WriteGitCommitMessage"
+            | "/aiserver.v1.AiService/RunWebSearch"
+            | "/aiserver.v1.AiService/RunWebFetch"
+            | "/aiserver.v1.AiService/RunGenerateImage"
+            | "/aiserver.v1.AiService/RunDescribeImage"
+            | "/aiserver.v1.InferenceService/StartRunInferenceImagePrecaption"
+            | "/aiserver.v1.InferenceService/RecordAgentFollowupClassification"
+            | "/aiserver.v1.InferenceService/RecordAgentPostTurnLabeling"
             | "/aiserver.v1.NetworkService/IsConnected"
             | "/aiserver.v1.AnalyticsService/BootstrapStatsig"
             | "/auth/full_stripe_profile"
             | "/auth/stripe_profile"
     )
+}
+
+fn is_agent_websocket_upgrade(request: &Request<Body>) -> bool {
+    request.uri().path() == "/agent/v1/run"
+        && request
+            .headers()
+            .get(header::UPGRADE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
 }
 
 fn should_route_locally(path: &str, tab_mode: TabMode) -> bool {
@@ -221,6 +279,13 @@ mod tests {
     fn cursor_cli_transport_and_model_metadata_routes_stay_local() {
         for path in [
             "/aiserver.v1.InferenceService/RunInferenceSSE",
+            "/aiserver.v1.AiService/RunWebSearch",
+            "/aiserver.v1.AiService/RunWebFetch",
+            "/aiserver.v1.AiService/RunGenerateImage",
+            "/aiserver.v1.AiService/RunDescribeImage",
+            "/aiserver.v1.InferenceService/StartRunInferenceImagePrecaption",
+            "/aiserver.v1.InferenceService/RecordAgentFollowupClassification",
+            "/aiserver.v1.InferenceService/RecordAgentPostTurnLabeling",
             "/aiserver.v1.AiService/StreamSttSSE",
             "/aiserver.v1.AiService/StreamSttPoll",
             "/aiserver.v1.AiService/TextToSpeech",
@@ -234,6 +299,15 @@ mod tests {
             "/aiserver.v1.AiService/AvailableDocs",
             "/aiserver.v1.DashboardService/GetEffectiveUserPlugins",
             "/aiserver.v1.DashboardService/GetUserPrivacyMode",
+            "/aiserver.v1.DashboardService/GetTeamAdminSettings",
+            "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam",
+            "/aiserver.v1.DashboardService/GetPlanInfo",
+            "/aiserver.v1.DashboardService/GetMonthlyBillingCycle",
+            "/aiserver.v1.DashboardService/GetAggregatedUsageEvents",
+            "/aiserver.v1.DashboardService/GetDailySpendByCategory",
+            "/aiserver.v1.InAppAdService/GetNotices",
+            "/aiserver.v1.InAppAdService/MarkAdAsSeen",
+            "/updates/api/update/win32-x64-user/cursor/3.34.14/abc/stable",
             "/aiserver.v1.AuthService/GetUserMeta",
             "/agent.v1.AgentService/UpdateConversationMetadata",
             "/auth/full_stripe_profile",
@@ -241,5 +315,46 @@ mod tests {
         ] {
             assert!(is_local_path(path), "{path} must not reach Cursor upstream");
         }
+    }
+
+    #[test]
+    fn agent_websocket_upgrade_detection_matches_only_agent_ws_path() {
+        let upgrade = Request::builder()
+            .uri("https://api2.cursor.sh/agent/v1/run")
+            .header(header::UPGRADE, "websocket")
+            .body(Body::empty())
+            .unwrap();
+        assert!(is_agent_websocket_upgrade(&upgrade));
+
+        let non_ws = Request::builder()
+            .uri("https://api2.cursor.sh/agent/v1/run")
+            .body(Body::empty())
+            .unwrap();
+        assert!(!is_agent_websocket_upgrade(&non_ws));
+
+        let other_path = Request::builder()
+            .uri("https://api2.cursor.sh/other/ws")
+            .header(header::UPGRADE, "websocket")
+            .body(Body::empty())
+            .unwrap();
+        assert!(!is_agent_websocket_upgrade(&other_path));
+    }
+
+    #[tokio::test]
+    async fn http1_authority_strips_h2_alpn() {
+        let key_pair = hudsucker::rcgen::KeyPair::generate().unwrap();
+        let mut params = hudsucker::rcgen::CertificateParams::default();
+        params.is_ca =
+            hudsucker::rcgen::IsCa::Ca(hudsucker::rcgen::BasicConstraints::Unconstrained);
+        let issuer = hudsucker::rcgen::Issuer::new(params, key_pair);
+        let authority = Http1Authority(RcgenAuthority::new(
+            issuer,
+            16,
+            aws_lc_rs::default_provider(),
+        ));
+        let config = authority
+            .gen_server_config(&Authority::from_static("api2.cursor.sh:443"))
+            .await;
+        assert!(config.alpn_protocols.is_empty());
     }
 }

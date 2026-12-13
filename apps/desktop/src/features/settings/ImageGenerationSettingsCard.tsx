@@ -288,7 +288,7 @@ export function ImageGenerationSettingsCard() {
           <div className="min-w-0 space-y-0.5">
             <div className="text-[13px] font-medium text-primary">{t("启用图片生成")}</div>
             <p className="text-xs text-subtle leading-relaxed">
-              {t("保存后供 Cursor 图片生成工具使用。切换开关不会发起网络请求。")}
+              {t("保存后供 Grok Build 图片生成工具使用。切换开关不会发起网络请求。")}
             </p>
           </div>
           <Switch

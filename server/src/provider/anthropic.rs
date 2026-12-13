@@ -161,7 +161,16 @@ impl Provider for AnthropicProvider {
                                 yield ModelEvent::ThinkingStart;
                                 if !text.is_empty() { yield ModelEvent::ThinkingDelta(text.into()); }
                             }
-                            "redacted_thinking" => { thinking_blocks.insert(index, block.clone()); }
+                            "redacted_thinking" => {
+                                thinking_blocks.insert(index, block.clone());
+                                if let Some(data) = block
+                                    .get("data")
+                                    .and_then(Value::as_str)
+                                    .filter(|data| !data.is_empty())
+                                {
+                                    yield ModelEvent::RedactedThinking(data.into());
+                                }
+                            }
                             "tool_use" => {
                                 saw_tool = true;
                                 yield ModelEvent::ToolCallStart {
@@ -266,6 +275,7 @@ fn close_anthropic_block(
         "thinking" => {
             let thinking = thinking_text.remove(&index).unwrap_or_default();
             let signature = thinking_signatures.remove(&index).unwrap_or_default();
+            let mut events = Vec::new();
             if !signature.is_empty() {
                 thinking_blocks.insert(
                     index,
@@ -275,8 +285,10 @@ fn close_anthropic_block(
                         "signature": signature,
                     }),
                 );
+                events.push(ModelEvent::ThinkingSignature(signature));
             }
-            vec![ModelEvent::ThinkingEnd]
+            events.push(ModelEvent::ThinkingEnd);
+            events
         }
         "tool_use" => vec![ModelEvent::ToolCallEnd { index }],
         _ => Vec::new(),
@@ -355,6 +367,25 @@ fn apply_model(body: &mut Value, model: &crate::model::ModelSpec) -> Result<()> 
         if let Some(effort) = &model.reasoning.effort {
             object.insert("output_config".into(), json!({"effort":effort}));
         }
+    }
+    let thinking_active = model.reasoning.enabled
+        || matches!(
+            model
+                .extra_params
+                .pointer("/thinking/type")
+                .and_then(Value::as_str),
+            Some("enabled" | "adaptive")
+        );
+    if !thinking_active {
+        if let Some(temperature) = model.temperature {
+            object.insert("temperature".into(), json!(temperature));
+        }
+        if let Some(top_p) = model.top_p {
+            object.insert("top_p".into(), json!(top_p));
+        }
+    }
+    if !model.stop_sequences.is_empty() {
+        object.insert("stop_sequences".into(), json!(model.stop_sequences));
     }
     Ok(())
 }
@@ -694,7 +725,9 @@ mod tests {
                 ModelEvent::ThinkingStart,
                 ModelEvent::ThinkingDelta("initial ".into()),
                 ModelEvent::ThinkingDelta("thought".into()),
+                ModelEvent::ThinkingSignature("opaque".into()),
                 ModelEvent::ThinkingEnd,
+                ModelEvent::RedactedThinking("encrypted".into()),
                 ModelEvent::ProviderReplayState(replay.clone()),
                 ModelEvent::Usage(Usage {
                     input_tokens: Some(10),

@@ -13,7 +13,9 @@ use tokio::sync::{mpsc, Mutex, Notify};
 
 use crate::{
     cursor::{
-        conversation::ConversationRegistry, prompting::PromptCompiler,
+        conversation::ConversationRegistry,
+        inference::{self, InferenceSessionHandle, ReplayStateCache},
+        prompting::PromptCompiler,
         services::observability::CursorTraceService,
     },
     plugin::PluginRegistry,
@@ -32,14 +34,18 @@ pub struct TransportRegistry {
 
 struct RegistryInner {
     local: Mutex<HashMap<String, LocalTransport>>,
+    local_inference: Mutex<HashMap<String, LocalInferenceTransport>>,
     next_generation: AtomicU64,
     upstream: Mutex<HashMap<String, UpstreamRoute>>,
     health: Mutex<HashMap<String, HealthTransport>>,
     route_changed: Notify,
     store: Store,
+    provider: Arc<dyn Provider>,
+    replay_cache: Arc<ReplayStateCache>,
     traces: CursorTraceService,
     web_cache: WebCache,
     plugins: Option<PluginRegistry>,
+    local_rules_dir: Option<std::path::PathBuf>,
     conversations: ConversationRegistry,
 }
 
@@ -47,6 +53,12 @@ struct RegistryInner {
 struct LocalTransport {
     generation: u64,
     handle: TransportHandle,
+}
+
+#[derive(Clone)]
+struct LocalInferenceTransport {
+    generation: u64,
+    handle: InferenceSessionHandle,
 }
 
 struct HealthTransport {
@@ -71,6 +83,7 @@ pub struct UpstreamRoute {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportRoute {
     Local,
+    LocalInference,
     Upstream(UpstreamRoute),
     Health,
 }
@@ -135,6 +148,7 @@ impl TransportRegistry {
         Self {
             inner: Arc::new(RegistryInner {
                 local: Mutex::new(HashMap::new()),
+                local_inference: Mutex::new(HashMap::new()),
                 next_generation: AtomicU64::new(1),
                 upstream: Mutex::new(HashMap::new()),
                 health: Mutex::new(HashMap::new()),
@@ -142,14 +156,17 @@ impl TransportRegistry {
                 traces: CursorTraceService::new(store.clone()),
                 conversations: ConversationRegistry::new(
                     store.clone(),
-                    provider,
+                    provider.clone(),
                     compiler,
                     web_cache.clone(),
-                    local_rules_dir,
+                    local_rules_dir.clone(),
                 ),
                 store,
+                provider,
+                replay_cache: Arc::new(ReplayStateCache::default()),
                 web_cache,
                 plugins,
+                local_rules_dir,
             }),
         }
     }
@@ -192,7 +209,10 @@ impl TransportRegistry {
                 return Ok(transport.handle.clone());
             }
         }
-        if self.upstream(request_id).await || self.health(request_id).await {
+        if self.upstream(request_id).await
+            || self.health(request_id).await
+            || self.local_inference(request_id).await.is_some()
+        {
             return Err(Error::Protocol(
                 "local Agent cannot reuse an active request_id".into(),
             ));
@@ -247,16 +267,97 @@ impl TransportRegistry {
             .map(|transport| transport.handle.clone())
     }
 
+    pub async fn open_local_inference(&self, request_id: &str) -> Result<InferenceSessionHandle> {
+        if request_id.is_empty() {
+            return Err(Error::Protocol(
+                "local RunInference requires a nonempty request_id".into(),
+            ));
+        }
+        let local = self.inner.local.lock().await;
+        let mut local_inference = self.inner.local_inference.lock().await;
+        let upstream = self.inner.upstream.lock().await;
+        let health = self.inner.health.lock().await;
+        if let Some(existing) = local_inference.get(request_id) {
+            if existing.handle.accepting_appends() {
+                return Ok(existing.handle.clone());
+            }
+        }
+        if local.contains_key(request_id)
+            || upstream.contains_key(request_id)
+            || health.contains_key(request_id)
+        {
+            return Err(Error::Protocol(
+                "local RunInference cannot reuse an active request_id".into(),
+            ));
+        }
+        let replaced = local_inference.remove(request_id);
+        let trace = self.inner.traces.recorder(request_id);
+        trace.resume();
+        let handle = inference::spawn_session(
+            request_id.to_owned(),
+            self.inner.store.clone(),
+            self.inner.provider.clone(),
+            self.inner.plugins.clone(),
+            self.inner.local_rules_dir.clone(),
+            self.inner.replay_cache.clone(),
+            trace,
+        );
+        let generation = self.inner.next_generation.fetch_add(1, Ordering::Relaxed);
+        local_inference.insert(
+            request_id.to_owned(),
+            LocalInferenceTransport {
+                generation,
+                handle: handle.clone(),
+            },
+        );
+        drop(health);
+        drop(upstream);
+        drop(local_inference);
+        drop(local);
+        if let Some(previous) = replaced {
+            previous.handle.disconnect();
+        }
+        self.inner.route_changed.notify_waiters();
+
+        let registry = Arc::downgrade(&self.inner);
+        let request_id_owned = request_id.to_owned();
+        let lifecycle = handle.clone();
+        tokio::spawn(async move {
+            lifecycle.wait_closed().await;
+            if let Some(registry) = registry.upgrade() {
+                let mut map = registry.local_inference.lock().await;
+                if map
+                    .get(&request_id_owned)
+                    .is_some_and(|entry| entry.generation == generation)
+                {
+                    map.remove(&request_id_owned);
+                }
+            }
+        });
+        Ok(handle)
+    }
+
+    pub async fn local_inference(&self, request_id: &str) -> Option<InferenceSessionHandle> {
+        self.inner
+            .local_inference
+            .lock()
+            .await
+            .get(request_id)
+            .map(|transport| transport.handle.clone())
+    }
+
     pub async fn mark_upstream(
         &self,
         request_id: &str,
         kind: UpstreamKind,
     ) -> Result<UpstreamRoute> {
         let local = self.inner.local.lock().await;
+        let local_inference = self.inner.local_inference.lock().await;
         let mut upstream = self.inner.upstream.lock().await;
         let health = self.inner.health.lock().await;
         if request_id.is_empty()
             || local.contains_key(request_id)
+            || local_inference.contains_key(request_id)
             || health.contains_key(request_id)
             || upstream
                 .get(request_id)
@@ -288,10 +389,12 @@ impl TransportRegistry {
         request_id: &str,
     ) -> Result<(u64, mpsc::UnboundedReceiver<Bytes>)> {
         let local = self.inner.local.lock().await;
+        let local_inference = self.inner.local_inference.lock().await;
         let upstream = self.inner.upstream.lock().await;
         let mut health = self.inner.health.lock().await;
         if request_id.is_empty()
             || local.contains_key(request_id)
+            || local_inference.contains_key(request_id)
             || upstream.contains_key(request_id)
             || health.contains_key(request_id)
         {
@@ -311,6 +414,7 @@ impl TransportRegistry {
         );
         drop(health);
         drop(upstream);
+        drop(local_inference);
         drop(local);
         self.inner.route_changed.notify_waiters();
         Ok((generation, receiver))
@@ -360,6 +464,15 @@ impl TransportRegistry {
             if self.inner.local.lock().await.contains_key(request_id) {
                 return TransportRoute::Local;
             }
+            if self
+                .inner
+                .local_inference
+                .lock()
+                .await
+                .contains_key(request_id)
+            {
+                return TransportRoute::LocalInference;
+            }
             if let Some(route) = self.upstream_route(request_id).await {
                 return TransportRoute::Upstream(route);
             }
@@ -392,6 +505,7 @@ impl TransportRegistry {
     pub async fn shutdown(&self) {
         self.inner.conversations.shutdown().await;
         let handles = std::mem::take(&mut *self.inner.local.lock().await);
+        let inference_handles = std::mem::take(&mut *self.inner.local_inference.lock().await);
         self.inner.upstream.lock().await.clear();
         self.inner.health.lock().await.clear();
         for transport in handles.into_values() {
@@ -399,6 +513,14 @@ impl TransportRegistry {
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 transport.handle.wait_transport_closed(),
+            )
+            .await;
+        }
+        for transport in inference_handles.into_values() {
+            transport.handle.disconnect();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                transport.handle.wait_closed(),
             )
             .await;
         }

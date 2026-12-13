@@ -135,7 +135,7 @@ async fn commit_message_is_generated_through_configured_model() {
         panic!("expected text part");
     };
     assert!(text.contains("diff --git a/engine.rs"));
-    assert!(text.contains("- feat: 上一次提交"));
+    assert!(text.contains("Recent commit messages:\nfeat: 上一次提交"));
 }
 
 #[tokio::test]

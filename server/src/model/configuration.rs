@@ -490,6 +490,12 @@ pub struct ModelSpec {
     pub supports_image_generation: bool,
     #[serde(default)]
     pub extra_params: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_sequences: Vec<String>,
 }
 
 impl ModelSpec {
@@ -503,6 +509,9 @@ impl ModelSpec {
             context_window_tokens: None,
             supports_image_generation: false,
             extra_params: serde_json::json!({}),
+            temperature: None,
+            top_p: None,
+            stop_sequences: Vec::new(),
         }
     }
 }

@@ -148,6 +148,10 @@ export interface CursorTtsSettings {
   service_url: string;
 }
 
+export interface CursorRuntimeSettings {
+  local_loop_enabled: boolean;
+}
+
 export type ImageGenerationMode = "existing" | "independent";
 export type ImageGenerationKeyAction = "keep" | "replace" | "clear";
 
@@ -437,6 +441,67 @@ export interface Overview {
   token_usage_series: OverviewTokenUsageBucket[];
 }
 
+export interface OfficialPricingStatus {
+  synced_at_ms: number | null;
+  source: string;
+  model_count: number;
+}
+
+export interface QuotaWindowBar {
+  label: string;
+  used_percent: number;
+  remaining_percent: number;
+  resets_at: string | null;
+}
+
+export interface ProviderQuotaBar {
+  id: string;
+  provider: string;
+  window_label?: string | null;
+  resets_at?: string | null;
+  plan: string;
+  account_count: number;
+  gateway_sources: string[];
+  used_percent: number;
+  remaining_percent: number;
+  windows: QuotaWindowBar[];
+  spend_usd: number | null;
+  limit_usd: number | null;
+}
+
+export interface OfficialModelPrice {
+  input_per_million: number;
+  output_per_million: number;
+  cache_read_per_million: number;
+  cache_write_per_million: number;
+}
+
+export interface ModelUsageBreakdownItem {
+  model: string;
+  model_id: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  total_tokens: number;
+  share_percent: number;
+  cost_usd: number;
+  unit_price: OfficialModelPrice;
+}
+
+export interface BridgePlanUsageResponse {
+  console_url: string;
+  pricing_source: string;
+  pricing_synced_at_ms: number | null;
+  pricing_model_count: number;
+  quota_bars: ProviderQuotaBar[];
+  model_usage: ModelUsageBreakdownItem[];
+  total_calls: number;
+  total_tokens: number;
+  total_cost_usd: number;
+}
+
 export interface LlmCall {
   call_kind: "provider_llm" | "cursor_official";
   route: "local_byok" | "cursor_official";
@@ -631,6 +696,8 @@ export const api = {
   setExternalApiSettings: (settings: ExternalApiSettings) => request<ExternalApiSettings>("/settings/external-api", { method: "PUT", body: JSON.stringify(settings) }),
   cursorTtsSettings: () => request<CursorTtsSettings>("/settings/cursor-tts"),
   setCursorTtsSettings: (settings: CursorTtsSettings) => request<CursorTtsSettings>("/settings/cursor-tts", { method: "PUT", body: JSON.stringify(settings) }),
+  cursorRuntimeSettings: () => request<CursorRuntimeSettings>("/settings/cursor-runtime"),
+  setCursorRuntimeSettings: (settings: CursorRuntimeSettings) => request<CursorRuntimeSettings>("/settings/cursor-runtime", { method: "PUT", body: JSON.stringify(settings) }),
   imageGenerationSettings: () => request<ImageGenerationSettingsView>("/settings/image-generation"),
   setImageGenerationSettings: (settings: ImageGenerationSettingsInput) => request<ImageGenerationSettingsView>("/settings/image-generation", { method: "PUT", body: JSON.stringify(settings) }),
   discoverImageModels: (settings: ImageGenerationSettingsInput) => request<{ models: string[] }>("/settings/image-generation/models", { method: "POST", body: JSON.stringify(settings) }),
@@ -646,4 +713,7 @@ export const api = {
   setCommitSettings: (settings: CommitSettings) => request<CommitSettingsView>("/settings/commit", { method: "PUT", body: JSON.stringify(settings) }),
   pricingSettings: () => request<TokenPricingSettings>("/settings/pricing"),
   setPricingSettings: (settings: TokenPricingSettings) => request<TokenPricingSettings>("/settings/pricing", { method: "PUT", body: JSON.stringify(settings) }),
+  pricingCatalog: () => request<OfficialPricingStatus>("/settings/pricing/catalog"),
+  syncOfficialPricing: () => request<OfficialPricingStatus>("/settings/pricing/sync", { method: "POST" }),
+  bridgePlanUsage: () => request<BridgePlanUsageResponse>("/bridge/plan-usage"),
 };

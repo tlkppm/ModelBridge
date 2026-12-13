@@ -7,6 +7,7 @@ import {
 } from "../../shared/api";
 import {
   Badge,
+  BrandIcon,
   Button,
   ConfirmDialog,
   FormField,
@@ -16,11 +17,11 @@ import {
   ModelLogo,
   SecretInput,
   SectionCard,
-  Select,
   Switch,
   Tooltip,
   notify,
 } from "../../components/ui";
+import { cn } from "../../shared/lib/cn";
 
 const emptyInput = (): ProviderConnectionInput => ({
   name: "",
@@ -251,7 +252,11 @@ export function ProviderConnectionsCard({
                           {provider.name}
                         </span>
                         <Badge variant={provider.type === "anthropic" ? "warning" : "accent"}>
-                          {provider.type === "anthropic" ? "Anthropic" : "OpenAI"}
+                          <BrandIcon
+                            brand={provider.type === "anthropic" ? "anthropic" : "openai"}
+                            size="xs"
+                          />
+                          <span>{provider.type === "anthropic" ? "Anthropic" : "OpenAI"}</span>
                         </Badge>
                         <Badge variant={inUse ? "success" : "neutral"}>
                           {t("{count} 个模型", { count: provider.model_count })}
@@ -353,18 +358,42 @@ export function ProviderConnectionsCard({
               />
             </FormField>
             <FormField label={t("协议类型")} required>
-              <Select
-                value={draft.type}
-                ariaLabel={t("协议类型")}
-                disabled={busy}
-                options={[
-                  { value: "openai", label: "OpenAI" },
-                  { value: "anthropic", label: "Anthropic" },
-                ]}
-                onValueChange={(type) =>
-                  setDraft({ ...draft, type: type as ProviderConnectionInput["type"] })
-                }
-              />
+              <div
+                role="group"
+                aria-label={t("协议类型")}
+                className="grid h-9 grid-cols-2 gap-1 rounded-lg border border-border-default bg-muted p-1"
+              >
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={draft.type === "openai"}
+                  onClick={() => setDraft({ ...draft, type: "openai" })}
+                  className={cn(
+                    "inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-all outline-none",
+                    draft.type === "openai"
+                      ? "bg-surface text-accent shadow-[var(--shadow-sm)]"
+                      : "text-secondary hover:text-primary",
+                  )}
+                >
+                  <BrandIcon brand="openai" size="xs" />
+                  <span>OpenAI</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={draft.type === "anthropic"}
+                  onClick={() => setDraft({ ...draft, type: "anthropic" })}
+                  className={cn(
+                    "inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-all outline-none",
+                    draft.type === "anthropic"
+                      ? "bg-surface text-warning shadow-[var(--shadow-sm)]"
+                      : "text-secondary hover:text-primary",
+                  )}
+                >
+                  <BrandIcon brand="anthropic" size="xs" />
+                  <span>Anthropic</span>
+                </button>
+              </div>
             </FormField>
           </div>
 

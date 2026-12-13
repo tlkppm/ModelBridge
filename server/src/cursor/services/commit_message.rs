@@ -228,54 +228,37 @@ async fn generate(
 }
 
 fn build_user_content(request: &ai::WriteGitCommitMessageRequest, diffs: &[String]) -> String {
-    let mut sections = vec!["Generate a Git commit message for the following changes.".to_owned()];
+    let mut sections = Vec::new();
+    if let Some(context) = &request.explicit_context {
+        let context_text = explicit_context_text(context);
+        if !context_text.is_empty() {
+            sections.push(format!("Additional context:\n{context_text}"));
+        }
+    }
     let previous =
         truncate_previous_commits(&request.previous_commit_messages, PREVIOUS_COMMIT_LIMIT);
     if !previous.is_empty() {
         sections.push(format!("Recent commit messages:\n{}", previous.join("\n")));
     }
-    if let Some(context) = &request.explicit_context {
-        let context_json = explicit_context_json(context);
-        if !context_json.is_empty() {
-            sections.push(format!("Explicit context:\n{context_json}"));
-        }
-    }
-    let diff_sections: Vec<String> = diffs
-        .iter()
-        .enumerate()
-        .map(|(index, diff)| format!("--- Diff {} ---\n{}", index + 1, diff))
-        .collect();
-    sections.push(format!("Diffs:\n{}", diff_sections.join("\n\n")));
+    sections.push(format!("Diff:\n{}", diffs.join("\n\n---\n\n")));
     sections.join("\n\n")
 }
 
-fn explicit_context_json(context: &ai::ExplicitContext) -> String {
+fn explicit_context_text(context: &ai::ExplicitContext) -> String {
     let context_text = context.context.trim();
     let repo_context = context
         .repo_context
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if context_text.is_empty() && repo_context.is_none() {
-        return String::new();
+    match (context_text.is_empty(), repo_context) {
+        (true, None) => String::new(),
+        (false, None) => truncate_text(context_text, EXPLICIT_CONTEXT_LIMIT),
+        (true, Some(repo)) => truncate_text(repo, EXPLICIT_CONTEXT_LIMIT),
+        (false, Some(repo)) => {
+            truncate_text(&format!("{context_text}\n\n{repo}"), EXPLICIT_CONTEXT_LIMIT)
+        }
     }
-    let mut fields = serde_json::Map::new();
-    if !context_text.is_empty() {
-        fields.insert(
-            "context".into(),
-            serde_json::Value::String(context_text.to_owned()),
-        );
-    }
-    if let Some(repo_context) = repo_context {
-        fields.insert(
-            "repo_context".into(),
-            serde_json::Value::String(repo_context.to_owned()),
-        );
-    }
-    truncate_text(
-        &serde_json::to_string(&serde_json::Value::Object(fields)).unwrap_or_default(),
-        EXPLICIT_CONTEXT_LIMIT,
-    )
 }
 
 fn truncate_diffs(input: &[String], total_limit: usize, single_limit: usize) -> Vec<String> {
@@ -303,7 +286,7 @@ fn truncate_previous_commits(input: &[String], limit: usize) -> Vec<String> {
         if value.is_empty() {
             continue;
         }
-        result.push(format!("- {value}"));
+        result.push(value.to_owned());
         if result.len() >= limit {
             break;
         }
@@ -401,15 +384,15 @@ mod tests {
 
     #[test]
     fn explicit_context_drops_empty_fields() {
-        let empty = explicit_context_json(&ai::ExplicitContext {
+        let empty = explicit_context_text(&ai::ExplicitContext {
             context: "  ".into(),
             repo_context: None,
         });
         assert_eq!(empty, "");
-        let filled = explicit_context_json(&ai::ExplicitContext {
+        let filled = explicit_context_text(&ai::ExplicitContext {
             context: "背景".into(),
             repo_context: Some("repo".into()),
         });
-        assert_eq!(filled, "{\"context\":\"背景\",\"repo_context\":\"repo\"}");
+        assert_eq!(filled, "背景\n\nrepo");
     }
 }

@@ -26,7 +26,9 @@ mod replacement;
 const PORTABLE_UPDATE_ENDPOINT: &str =
     "https://github.com/tlkppm/ModelBridge/releases/latest/download/portable-latest.json";
 #[cfg(any(target_os = "windows", test))]
-const WINDOWS_PAYLOAD_NAME: &str = "ModelBridge.exe";
+const WINDOWS_PAYLOAD_NAME: &str = "PrismGate.exe";
+#[cfg(any(target_os = "windows", test))]
+const LEGACY_WINDOWS_PAYLOAD_NAME: &str = "ModelBridge.exe";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,7 +220,7 @@ fn extract_windows_payload(bytes: &[u8]) -> Result<Vec<u8>, String> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| "archive entry has an invalid file name".to_string())?;
-    if name != WINDOWS_PAYLOAD_NAME || entry.is_dir() {
+    if (name != WINDOWS_PAYLOAD_NAME && name != LEGACY_WINDOWS_PAYLOAD_NAME) || entry.is_dir() {
         return Err(format!(
             "expected {WINDOWS_PAYLOAD_NAME}, found {}",
             entry.name()

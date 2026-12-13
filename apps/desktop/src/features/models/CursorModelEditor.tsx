@@ -1,12 +1,10 @@
 import { useMemo, useRef, type ReactNode } from "react";
 import {
   Code2,
-  Cpu,
   Link2,
   Plug,
   RefreshCw,
   SlidersHorizontal,
-  Sparkles,
 } from "lucide-react";
 import type { ModelInput, ModelType, ProviderConnection } from "../../shared/api";
 import { defaultCustomHeadersText } from "../../shared/utils/modelDefaults";
@@ -19,6 +17,7 @@ import {
 import { cn } from "../../shared/lib/cn";
 import {
   Badge,
+  BrandIcon,
   Button,
   Combobox,
   FormField,
@@ -28,6 +27,7 @@ import {
   SecretInput,
   Select,
   Switch,
+  Textarea,
   type ComboboxHandle,
   type ComboboxOption,
 } from "../../components/ui";
@@ -336,7 +336,7 @@ export function CursorModelEditor({
                     : "text-secondary hover:text-primary",
                 )}
               >
-                <Cpu className="h-3.5 w-3.5" />
+                <BrandIcon brand="openai" size="xs" />
                 <span>OpenAI</span>
               </button>
               <button
@@ -351,7 +351,7 @@ export function CursorModelEditor({
                     : "text-secondary hover:text-primary",
                 )}
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <BrandIcon brand="anthropic" size="xs" />
                 <span>Anthropic</span>
               </button>
             </div>
@@ -433,7 +433,7 @@ export function CursorModelEditor({
 
       <EditorSection
         title={t("模型信息")}
-        description={t("配置发送给上游的模型标识以及 Cursor 中展示的名称、分组和备注")}
+        description={t("配置发送给上游的模型标识以及 Grok Build 中展示的名称、分组和备注")}
         icon={
           <ModelLogo
             modelId={draft.model.model_id}
@@ -498,7 +498,7 @@ export function CursorModelEditor({
 
           <FormField
             label={t("分组名称")}
-            hint={t("作为按供应商分组时的标题及 Cursor 选择器徽章；留空按服务器域名显示。")}
+            hint={t("作为按供应商分组时的标题及 Grok Build 选择器徽章；留空按服务器域名显示。")}
           >
             <Input
               disabled={disabled}
@@ -514,11 +514,12 @@ export function CursorModelEditor({
             className="sm:col-span-2"
             label={t("备注")}
             required
-            hint={t("显示在 Cursor 模型说明中。")}
+            hint={t("显示在 Grok Build 模型说明中，支持 **加粗**、*斜体* 与换行；纯文本会自动按官方样式排版。")}
           >
-            <Input
+            <Textarea
+              rows={3}
               disabled={disabled}
-              placeholder={t("请输入模型备注")}
+              placeholder={t("请输入模型备注，支持 **加粗** 与 *斜体* 富文本")}
               value={draft.model.tooltip_data}
               onChange={(event) => setModel({ tooltip_data: event.target.value })}
             />

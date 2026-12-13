@@ -8,9 +8,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::store::{
-    CommitPromptLocale, CommitSettings, CursorTtsSettings, DesktopSettings, ExternalApiSettings,
-    PortSettings, ProxySettings, ProxySettingsInput, StatisticsStorage, StatisticsStorageScope,
-    TabSettings, TokenPricingSettings,
+    CommitPromptLocale, CommitSettings, CursorRuntimeSettings, CursorTtsSettings, DesktopSettings,
+    ExternalApiSettings, PortSettings, ProxySettings, ProxySettingsInput, StatisticsStorage,
+    StatisticsStorageScope, TabSettings, TokenPricingSettings,
 };
 
 use super::{ControlService, ObservabilitySettings};
@@ -61,6 +61,19 @@ pub async fn update_cursor_tts(
     Json(settings): Json<CursorTtsSettings>,
 ) -> Result<Json<CursorTtsSettings>> {
     Ok(Json(service.set_cursor_tts_settings(settings).await?))
+}
+
+pub async fn get_cursor_runtime(
+    State(service): State<ControlService>,
+) -> Result<Json<CursorRuntimeSettings>> {
+    Ok(Json(service.cursor_runtime_settings().await?))
+}
+
+pub async fn update_cursor_runtime(
+    State(service): State<ControlService>,
+    Json(settings): Json<CursorRuntimeSettings>,
+) -> Result<Json<CursorRuntimeSettings>> {
+    Ok(Json(service.set_cursor_runtime_settings(settings).await?))
 }
 
 pub async fn get_image_generation(

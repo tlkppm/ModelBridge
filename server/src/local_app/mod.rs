@@ -1,9 +1,12 @@
 //! Exposes the local desktop application integration.
 mod account;
 mod ca;
+pub mod cpamc;
+pub mod magpie;
 mod process;
 mod proxy;
 mod settings;
+pub mod ui_patch;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -98,6 +101,10 @@ impl CursorHarness {
 
     pub fn set_backend_addr(&self, addr: SocketAddr) {
         *self.inner.backend_addr.write() = Some(addr);
+    }
+
+    pub fn backend_addr(&self) -> Option<SocketAddr> {
+        *self.inner.backend_addr.read()
     }
 
     pub async fn proxy_port(&self) -> Option<u16> {
@@ -196,7 +203,7 @@ impl CursorHarness {
         }
         if proxy.running() {
             if let Some(url) = proxy.url() {
-                apply_cursor_configuration(&url).await?;
+                apply_cursor_configuration(&url, backend_addr).await?;
             }
             return Ok(());
         }
@@ -215,7 +222,7 @@ impl CursorHarness {
             proxy.stop().await;
             return Err(error);
         }
-        if let Err(error) = apply_cursor_configuration(&url).await {
+        if let Err(error) = apply_cursor_configuration(&url, backend_addr).await {
             proxy.stop().await;
             return Err(error);
         }
@@ -224,12 +231,27 @@ impl CursorHarness {
 
     pub async fn disable(&self) -> Result<()> {
         settings::clear_proxy_settings()?;
+        if let Err(error) = tokio::task::spawn_blocking(ui_patch::restore_if_patched)
+            .await
+            .map_err(|error| Error::Store(format!("UI patch restore task failed: {error}")))
+            .and_then(|res| res)
+        {
+            tracing::warn!(%error, "could not restore Grok Build UI patch");
+        }
         self.inner.proxy.lock().await.stop().await;
         Ok(())
     }
 }
 
-async fn apply_cursor_configuration(proxy_url: &str) -> Result<()> {
+async fn apply_cursor_configuration(proxy_url: &str, backend_addr: SocketAddr) -> Result<()> {
     account::inject_if_missing().await?;
-    settings::write_proxy_settings(proxy_url)
+    settings::write_proxy_settings(proxy_url)?;
+    if let Err(error) = tokio::task::spawn_blocking(move || ui_patch::ensure_applied(backend_addr))
+        .await
+        .map_err(|error| Error::Store(format!("UI patch task failed: {error}")))
+        .and_then(|res| res)
+    {
+        tracing::warn!(%error, "could not apply PrismGate UI patch to Grok Build");
+    }
+    Ok(())
 }

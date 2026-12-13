@@ -15,6 +15,7 @@ import {
 import { DailyTokenUsageChart, type DailyTokenUsage } from "./charts/DailyTokenUsageChart";
 import { HomeMetrics } from "./metrics/HomeMetrics";
 import { OverviewBreakdown } from "./OverviewBreakdown";
+import { ProviderQuotaPoolCard } from "./ProviderQuotaPoolCard";
 import {
   OverviewTimeRangeFilter,
   type OverviewRangePreset,
@@ -423,6 +424,7 @@ export function HomePage() {
     >
       <div className="space-y-5">
         <HomeMetrics data={metrics} refreshVersion={refreshVersion} loading={rangeBusy} />
+        <ProviderQuotaPoolCard refreshVersion={refreshVersion} />
         <DailyTokenUsageChart
           data={dailyTokenUsage}
           granularity={filteredOverview.token_usage_granularity}

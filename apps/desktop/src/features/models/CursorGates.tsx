@@ -2,7 +2,6 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import {
   Check,
   Copy,
-  Cpu,
   Download,
   Plus,
   RefreshCw,
@@ -12,7 +11,7 @@ import {
 } from "lucide-react";
 import { api } from "../../shared/api";
 import { useAppStore } from "../../shared/store/appStore";
-import { Badge, Button, Card, notify } from "../../components/ui";
+import { Badge, BrandIcon, Button, Card, notify } from "../../components/ui";
 
 const CaReady = createContext(false);
 const ModelsReady = createContext(false);
@@ -90,7 +89,7 @@ export function CursorCaGate({
       <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-secondary">
         {untrusted
           ? t("请在终端中执行下方授权命令并按提示输入密码，完成后点击刷新状态。")
-          : t("CA 仅保存在本机，用于安全解析 Cursor 的 HTTPS 请求。完成初始化后即可管理模型与开启接管。")}
+          : t("CA 仅保存在本机，用于安全解析 Grok Build 的 HTTPS 请求。完成初始化后即可管理模型与开启接管。")}
       </p>
 
       {untrusted && installCommand && (
@@ -205,15 +204,15 @@ export function CursorModelGate({
   return (
     <Card className="border-dashed bg-surface/65 px-8 py-14 text-center">
       <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-accent/25 bg-accent-soft text-accent">
-        <Cpu className="h-6 w-6" />
+        <BrandIcon brand="cursor" size="lg" />
       </div>
       <h3 className="mt-4 text-sm font-semibold text-primary">
-        {t("还没有可供 Cursor 使用的模型")}
+        {t("还没有可供 Grok Build 使用的模型")}
       </h3>
       <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-secondary">
         {takenOver
-          ? t("Cursor 接管已生效，添加模型配置或导入旧版配置后即可使用 BYOK 模型。")
-          : t("本地 CA 已就绪，添加模型配置或导入旧版配置后，即可在顶部开启 Cursor 接管。")}
+          ? t("Grok Build 接管已生效，添加模型配置或导入旧版配置后即可使用 BYOK 模型。")
+          : t("本地 CA 已就绪，添加模型配置或导入旧版配置后，即可在顶部开启 Grok Build 接管。")}
       </p>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
         <Button variant="primary" size="md" disabled={busy} onClick={onAdd}>
