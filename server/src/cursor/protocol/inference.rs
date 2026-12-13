@@ -1273,6 +1273,68 @@ pub struct RunDescribeImageResponse {
 }
 
 #[derive(Clone, PartialEq, Message)]
+pub struct RunXSearchRequest {
+    #[prost(string, tag = "1")]
+    pub query: String,
+    #[prost(string, optional, tag = "2")]
+    pub from_date: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    pub to_date: Option<String>,
+    #[prost(string, repeated, tag = "4")]
+    pub allowed_x_handles: Vec<String>,
+    #[prost(string, repeated, tag = "5")]
+    pub excluded_x_handles: Vec<String>,
+    #[prost(string, tag = "6")]
+    pub model_id: String,
+    #[prost(bool, tag = "7")]
+    pub max_mode: bool,
+    #[prost(string, optional, tag = "8")]
+    pub call_signature: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct RunXSearchCitation {
+    #[prost(string, tag = "1")]
+    pub url: String,
+    #[prost(string, tag = "2")]
+    pub title: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct RunXSearchSuccess {
+    #[prost(string, tag = "1")]
+    pub answer: String,
+    #[prost(message, repeated, tag = "2")]
+    pub citations: Vec<RunXSearchCitation>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct RunXSearchError {
+    #[prost(string, tag = "1")]
+    pub error: String,
+    #[prost(int32, optional, tag = "2")]
+    pub provider_status_code: Option<i32>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct RunXSearchResponse {
+    #[prost(oneof = "run_x_search_response::Result", tags = "1, 2")]
+    pub result: Option<run_x_search_response::Result>,
+}
+
+pub mod run_x_search_response {
+    use super::*;
+
+    #[derive(Clone, PartialEq, Oneof)]
+    pub enum Result {
+        #[prost(message, tag = "1")]
+        Success(RunXSearchSuccess),
+        #[prost(message, tag = "2")]
+        Error(RunXSearchError),
+    }
+}
+
+#[derive(Clone, PartialEq, Message)]
 pub struct StartRunInferenceImagePrecaptionRequest {
     #[prost(string, tag = "1")]
     pub conversation_id: String,

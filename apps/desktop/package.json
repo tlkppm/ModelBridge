@@ -1,6 +1,6 @@
 {
   "name": "cursor-byok-desktop",
-  "version": "1.0.23",
+  "version": "1.0.24",
   "description": "PrismGate desktop model gateway",
   "type": "module",
   "scripts": {

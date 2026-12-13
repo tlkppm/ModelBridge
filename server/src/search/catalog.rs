@@ -39,7 +39,7 @@ macro_rules! json {
     };
 }
 
-pub(crate) fn engines() -> Vec<SearchEngine> {
+pub(crate) fn web_engines() -> Vec<SearchEngine> {
     vec![
         html!(
             "google",
@@ -161,6 +161,12 @@ pub(crate) fn engines() -> Vec<SearchEngine> {
             "a.Result-title",
             ".Result-description"
         ),
+    ]
+}
+
+pub(crate) fn engines() -> Vec<SearchEngine> {
+    let mut all = web_engines();
+    all.extend([
         json!(
             "wikipedia",
             "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={query}&srlimit=10&format=json",
@@ -227,5 +233,6 @@ pub(crate) fn engines() -> Vec<SearchEngine> {
             "/URL",
             "/abstract"
         ),
-    ]
+    ]);
+    all
 }

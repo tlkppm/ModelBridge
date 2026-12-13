@@ -23,18 +23,20 @@ use crate::{
             connect::{self, END_STREAM_FLAG},
             inference::{
                 inference_content_part, inference_core_message, inference_stream_response,
-                run_inference_client_message, run_inference_server_message, InferenceAgentTool,
-                InferenceContentPart, InferenceContentParts, InferenceCoreMessage,
-                InferenceImagePart, InferenceModelConfig, InferenceReasoningPart,
-                InferenceRequestedModel, InferenceStreamRequest, InferenceTextPart,
-                InferenceToolCall, InferenceToolResultContent, InferenceToolResultPart,
-                RunDescribeImageRequest, RunDescribeImageResponse, RunInferenceCancelInvocation,
-                RunInferenceClientMessage, RunInferenceCompressedRequest, RunInferenceFinishRun,
-                RunInferenceInvokeModel, RunInferenceResolveSubagentModels, RunInferenceRunRequest,
-                RunInferenceServerMessage, StartRunInferenceImagePrecaptionRequest,
-                StartRunInferenceImagePrecaptionResponse, ASSISTANT_PART_REASONING,
-                ASSISTANT_PART_TEXT, ASSISTANT_PART_TOOL_CALL, ENCODING_ZSTD,
-                PRECAPTION_OUTCOME_NOT_NEEDED, ROLE_ASSISTANT, ROLE_SYSTEM, ROLE_TOOL, ROLE_USER,
+                run_inference_client_message, run_inference_server_message, run_x_search_response,
+                InferenceAgentTool, InferenceContentPart, InferenceContentParts,
+                InferenceCoreMessage, InferenceImagePart, InferenceModelConfig,
+                InferenceReasoningPart, InferenceRequestedModel, InferenceStreamRequest,
+                InferenceTextPart, InferenceToolCall, InferenceToolResultContent,
+                InferenceToolResultPart, RunDescribeImageRequest, RunDescribeImageResponse,
+                RunInferenceCancelInvocation, RunInferenceClientMessage,
+                RunInferenceCompressedRequest, RunInferenceFinishRun, RunInferenceInvokeModel,
+                RunInferenceResolveSubagentModels, RunInferenceRunRequest,
+                RunInferenceServerMessage, RunXSearchRequest, RunXSearchResponse,
+                StartRunInferenceImagePrecaptionRequest, StartRunInferenceImagePrecaptionResponse,
+                ASSISTANT_PART_REASONING, ASSISTANT_PART_TEXT, ASSISTANT_PART_TOOL_CALL,
+                ENCODING_ZSTD, PRECAPTION_OUTCOME_NOT_NEEDED, ROLE_ASSISTANT, ROLE_SYSTEM,
+                ROLE_TOOL, ROLE_USER,
             },
             proto::aiserver::v1 as ai,
         },
@@ -292,6 +294,26 @@ async fn run_ready_satisfies_harness_invariants_and_subagent_resolution() {
             mode_ids.contains(&required),
             "missing required mode row {required}"
         );
+    }
+    for row in &meta.agent_mode_configs {
+        let targets: Vec<&str> = row
+            .switch_mode_tool_config
+            .as_ref()
+            .map(|cfg| cfg.target_modes.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        assert!(
+            !targets.contains(&"debug"),
+            "mode {} must not offer debug as a SwitchMode target",
+            row.mode_id
+        );
+        match row.mode_id.as_str() {
+            "agent" | "plan" => assert_eq!(targets, vec!["plan", "agent"]),
+            _ => assert!(
+                targets.is_empty(),
+                "mode {} should not expose SwitchMode targets",
+                row.mode_id
+            ),
+        }
     }
 
     let subagent = meta
@@ -1099,6 +1121,38 @@ async fn router_splits_byok_vs_official_run_inference_and_handles_side_rpcs_and_
         StartRunInferenceImagePrecaptionResponse::decode(body.as_ref()).unwrap();
     assert_eq!(decoded_precaption.outcome, PRECAPTION_OUTCOME_NOT_NEEDED);
     assert_eq!(decoded_precaption.content_sha256.len(), 64);
+
+    let x_search_req = RunXSearchRequest {
+        query: String::new(),
+        from_date: None,
+        to_date: None,
+        allowed_x_handles: Vec::new(),
+        excluded_x_handles: Vec::new(),
+        model_id: model.model_hash.clone(),
+        max_mode: false,
+        call_signature: None,
+    };
+    let x_search_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(side_tools::RUN_X_SEARCH_PATH)
+                .header(header::CONTENT_TYPE, "application/proto")
+                .body(Body::from(x_search_req.encode_to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(x_search_resp.status(), StatusCode::OK);
+    let body = to_bytes(x_search_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let decoded_x = RunXSearchResponse::decode(body.as_ref()).unwrap();
+    assert!(matches!(
+        decoded_x.result,
+        Some(run_x_search_response::Result::Error(_))
+    ));
 
     let telemetry_resp = app
         .clone()

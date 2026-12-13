@@ -38,6 +38,13 @@ impl WebSearch {
         }
     }
 
+    pub(crate) fn managed_web_only(store: Store) -> Self {
+        Self {
+            client: SearchClient::Managed(store),
+            engines: catalog::web_engines(),
+        }
+    }
+
     pub fn with_engines<I, E>(engines: I) -> Self
     where
         I: IntoIterator<Item = E>,
@@ -216,5 +223,28 @@ mod tests {
             merged["https://example.com/agreed"].score
                 > merged["https://example.com/repeated"].score
         );
+    }
+
+    #[test]
+    fn web_only_catalog_excludes_vertical_academic_and_package_engines() {
+        let web_ids: Vec<&str> = catalog::web_engines()
+            .into_iter()
+            .map(|engine| engine.id())
+            .collect();
+        assert!(web_ids.contains(&"google"));
+        assert!(web_ids.contains(&"bing"));
+        assert!(web_ids.contains(&"duckduckgo"));
+        for vertical in [
+            "wikipedia",
+            "github",
+            "stackoverflow",
+            "crates_io",
+            "npm",
+            "pypi",
+            "arxiv",
+            "crossref",
+        ] {
+            assert!(!web_ids.contains(&vertical));
+        }
     }
 }

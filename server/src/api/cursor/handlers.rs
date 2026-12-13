@@ -127,6 +127,10 @@ fn router_with_proxy_and_services(
             post(side_tools::run_web_fetch),
         )
         .route(
+            side_tools::RUN_X_SEARCH_PATH,
+            post(side_tools::run_x_search),
+        )
+        .route(
             side_tools::RUN_GENERATE_IMAGE_PATH,
             post(side_tools::run_generate_image),
         )

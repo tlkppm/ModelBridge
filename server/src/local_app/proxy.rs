@@ -246,6 +246,7 @@ fn is_local_path(path: &str) -> bool {
             | "/aiserver.v1.AiService/WriteGitCommitMessage"
             | "/aiserver.v1.AiService/RunWebSearch"
             | "/aiserver.v1.AiService/RunWebFetch"
+            | "/aiserver.v1.AiService/RunXSearch"
             | "/aiserver.v1.AiService/RunGenerateImage"
             | "/aiserver.v1.AiService/RunDescribeImage"
             | "/aiserver.v1.InferenceService/StartRunInferenceImagePrecaption"
@@ -281,6 +282,7 @@ mod tests {
             "/aiserver.v1.InferenceService/RunInferenceSSE",
             "/aiserver.v1.AiService/RunWebSearch",
             "/aiserver.v1.AiService/RunWebFetch",
+            "/aiserver.v1.AiService/RunXSearch",
             "/aiserver.v1.AiService/RunGenerateImage",
             "/aiserver.v1.AiService/RunDescribeImage",
             "/aiserver.v1.InferenceService/StartRunInferenceImagePrecaption",

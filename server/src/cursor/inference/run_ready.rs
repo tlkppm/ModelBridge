@@ -405,48 +405,39 @@ fn build_prompt_metadata(
 }
 
 fn default_agent_mode_configs() -> Vec<RunInferenceAgentModeConfig> {
+    let switch_agent_plan = Some(RunInferenceSwitchModeToolConfig {
+        target_modes: vec!["plan".into(), "agent".into()],
+    });
     vec![
         RunInferenceAgentModeConfig {
             mode_id: "agent".into(),
             enable_ask_question_tool: true,
-            switch_mode_tool_config: Some(RunInferenceSwitchModeToolConfig {
-                target_modes: vec!["plan".into(), "debug".into()],
-            }),
+            switch_mode_tool_config: switch_agent_plan.clone(),
         },
         RunInferenceAgentModeConfig {
             mode_id: "chat".into(),
             enable_ask_question_tool: true,
-            switch_mode_tool_config: Some(RunInferenceSwitchModeToolConfig {
-                target_modes: vec!["agent".into(), "plan".into(), "debug".into()],
-            }),
+            switch_mode_tool_config: None,
         },
         RunInferenceAgentModeConfig {
             mode_id: "plan".into(),
             enable_ask_question_tool: true,
-            switch_mode_tool_config: Some(RunInferenceSwitchModeToolConfig {
-                target_modes: vec!["agent".into()],
-            }),
+            switch_mode_tool_config: switch_agent_plan,
         },
         RunInferenceAgentModeConfig {
             mode_id: "debug".into(),
             enable_ask_question_tool: true,
-            switch_mode_tool_config: Some(RunInferenceSwitchModeToolConfig {
-                target_modes: vec!["agent".into(), "plan".into()],
-            }),
+            switch_mode_tool_config: None,
         },
         RunInferenceAgentModeConfig {
             mode_id: "multitask".into(),
             enable_ask_question_tool: true,
-            switch_mode_tool_config: Some(RunInferenceSwitchModeToolConfig {
-                target_modes: vec!["agent".into(), "plan".into(), "debug".into()],
-            }),
+            switch_mode_tool_config: None,
         },
         RunInferenceAgentModeConfig {
             mode_id: "triage".into(),
             enable_ask_question_tool: false,
-            switch_mode_tool_config: Some(RunInferenceSwitchModeToolConfig {
-                target_modes: vec!["agent".into(), "plan".into(), "debug".into()],
-            }),
+            switch_mode_tool_config: None,
         },
     ]
 }
