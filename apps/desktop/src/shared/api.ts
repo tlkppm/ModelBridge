@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { AdRuntime } from "../shell/ads/types";
 import type { CommitPromptLocale, Locale } from "../i18n/runtime";
 
@@ -671,7 +672,6 @@ export const api = {
   ),
   openCursorCaInstallTerminal: async (command: string) => {
     if (!packagedDesktop) throw new Error(t("请在桌面应用中打开终端安装 CA"));
-    const { invoke } = await import("@tauri-apps/api/core");
     await invoke("open_terminal_with_command", { command });
   },
   copyCursorText: async (text: string) => {

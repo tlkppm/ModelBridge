@@ -280,7 +280,7 @@ pub async fn available_models(
     match proxy::forward_buffered(&proxy, request).await {
         Ok(upstream) => merge_available_models_response(upstream, local),
         Err(error) => {
-            tracing::warn!(%error, "Cursor AvailableModels upstream unavailable; using local catalog");
+            tracing::debug!(%error, "Cursor AvailableModels upstream unavailable; using local catalog");
             Ok(local_response(local))
         }
     }
@@ -312,7 +312,7 @@ pub async fn usable_models(
     match proxy::forward_buffered(&proxy, request).await {
         Ok(upstream) => merge_response(upstream, local),
         Err(error) => {
-            tracing::warn!(%error, "Cursor GetUsableModels upstream unavailable; using local catalog");
+            tracing::debug!(%error, "Cursor GetUsableModels upstream unavailable; using local catalog");
             Ok(local_response(local))
         }
     }
@@ -411,7 +411,7 @@ fn merge_available_models_response(
     extra: Vec<u8>,
 ) -> Result<Response<Body>> {
     if !upstream.status.is_success() {
-        tracing::warn!(status = %upstream.status, "Cursor model catalog upstream rejected request; using local catalog");
+        tracing::debug!(status = %upstream.status, "Cursor model catalog upstream rejected request; using local catalog");
         return Ok(local_response(extra));
     }
     let (framed, payload) = unary_payload(&upstream.body)?;
@@ -428,7 +428,7 @@ fn merge_available_models_response(
 
 fn merge_response(upstream: proxy::BufferedResponse, extra: Vec<u8>) -> Result<Response<Body>> {
     if !upstream.status.is_success() {
-        tracing::warn!(status = %upstream.status, "Cursor model catalog upstream rejected request; using local catalog");
+        tracing::debug!(status = %upstream.status, "Cursor model catalog upstream rejected request; using local catalog");
         return Ok(local_response(extra));
     }
     let (framed, payload) = unary_payload(&upstream.body)?;

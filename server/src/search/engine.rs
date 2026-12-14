@@ -25,6 +25,7 @@ pub struct JsonEngine {
     link: &'static str,
     snippet: &'static str,
     link_template: Option<&'static str>,
+    max_query_chars: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,7 +92,7 @@ impl HtmlEngine {
                 reqwest::header::ACCEPT,
                 "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
             )
-            .timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(6))
             .send()
             .await
             .map_err(|error| format!("request failed: {error}"))?;
@@ -157,7 +158,21 @@ impl JsonEngine {
             link,
             snippet,
             link_template,
+            max_query_chars: None,
         }
+    }
+
+    pub fn with_max_query_chars(mut self, max_query_chars: usize) -> Self {
+        self.max_query_chars = Some(max_query_chars);
+        self
+    }
+
+    pub(crate) fn accepts_query(&self, query: &str) -> bool {
+        let Some(max) = self.max_query_chars else {
+            return true;
+        };
+        let char_count = query.chars().count();
+        (2..=max).contains(&char_count) && !query.to_ascii_lowercase().contains("site:")
     }
 
     async fn search(
@@ -165,11 +180,14 @@ impl JsonEngine {
         client: &reqwest::Client,
         query: &str,
     ) -> Result<Vec<SearchHit>, String> {
+        if !self.accepts_query(query) {
+            return Ok(Vec::new());
+        }
         let response = client
             .get(search_url(&self.url, query))
             .header(reqwest::header::USER_AGENT, user_agent())
             .header(reqwest::header::ACCEPT, "application/json")
-            .timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(6))
             .send()
             .await
             .map_err(|error| format!("request failed: {error}"))?;

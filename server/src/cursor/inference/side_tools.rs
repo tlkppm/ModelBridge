@@ -53,30 +53,10 @@ struct EmptyProto {}
 
 pub async fn run_web_search(
     State(registry): State<TransportRegistry>,
-    Extension(proxy): Extension<CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
     let (parts, body) = buffer_request(request).await?;
     let payload: RunWebSearchRequest = connect::decode_unary(&body)?;
-    let local_loop = registry
-        .store()
-        .cursor_runtime_settings()
-        .await?
-        .local_loop_enabled;
-    let unsigned = payload
-        .call_signature
-        .as_deref()
-        .is_none_or(|sig| sig.trim().is_empty());
-    let handle_locally = is_local_model_id(&payload.model_id, registry.store()).await?
-        || local_app::request_uses_local_cursor_token(&parts.headers)
-        || (local_loop && unsigned);
-    if !handle_locally {
-        return proxy::forward(
-            Extension(proxy),
-            Request::from_parts(parts, Body::from(body)),
-        )
-        .await;
-    }
 
     let search = WebSearch::managed(registry.store().clone());
     let response = match search.search(&payload.search_term).await {

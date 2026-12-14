@@ -277,7 +277,7 @@ pub async fn get_notices(
             }
         }
         Ok(response) => {
-            tracing::warn!(status = %response.status, "upstream GetNotices rejected request; serving local notice");
+            tracing::debug!(status = %response.status, "upstream GetNotices rejected request; serving local notice");
             local_notices_response(
                 &version,
                 console_url.as_deref(),
@@ -287,7 +287,7 @@ pub async fn get_notices(
             )
         }
         Err(error) => {
-            tracing::warn!(%error, "upstream GetNotices unavailable; serving local notice");
+            tracing::debug!(%error, "upstream GetNotices unavailable; serving local notice");
             local_notices_response(
                 &version,
                 console_url.as_deref(),

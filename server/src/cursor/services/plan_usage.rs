@@ -264,7 +264,7 @@ pub async fn get_plan_info(
         }
         Ok(upstream) => Ok(upstream.into_response()),
         Err(error) => {
-            tracing::warn!(%error, "Cursor GetPlanInfo upstream unavailable; serving local Enterprise plan info");
+            tracing::debug!(%error, "Cursor GetPlanInfo upstream unavailable; serving local Enterprise plan info");
             Ok(proto_response(
                 build_local_plan_info().encode_to_vec(),
                 framed,
@@ -301,7 +301,7 @@ pub async fn current_period_usage(
         }
         Ok(upstream) => Ok(upstream.into_response()),
         Err(error) => {
-            tracing::warn!(%error, "Cursor GetCurrentPeriodUsage upstream unavailable; serving local usage");
+            tracing::debug!(%error, "Cursor GetCurrentPeriodUsage upstream unavailable; serving local usage");
             Ok(proto_response(
                 build_local_current_period_usage().encode_to_vec(),
                 framed,

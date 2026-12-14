@@ -1,5 +1,8 @@
 //! Decodes Cursor checkpoint message data into canonical Messages.
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+    Engine,
+};
 use serde_json::Value;
 
 use crate::{
@@ -146,16 +149,8 @@ fn decode_text(value: &Value) -> Result<MessageContent> {
             Some("text") => Ok(ContentPart::Text {
                 text: required_string(part, "text")?.into(),
             }),
-            Some("image") => {
-                let mime_type = required_string(part, "mimeType")?;
-                let encoded = required_string(part, "image")?;
-                Ok(ContentPart::Image {
-                    mime_type: mime_type.into(),
-                    data: STANDARD.decode(encoded).map_err(|error| {
-                        Error::Protocol(format!("invalid Cursor image base64: {error}"))
-                    })?,
-                })
-            }
+            Some("image") => decode_image_part(part),
+            Some("file") => decode_file_part(part),
             Some(kind) => Err(Error::Protocol(format!(
                 "unsupported Cursor message content part: {kind}"
             ))),
@@ -165,6 +160,161 @@ fn decode_text(value: &Value) -> Result<MessageContent> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(MessageContent::Parts { parts })
+}
+
+fn decode_image_part(part: &Value) -> Result<ContentPart> {
+    let raw = part
+        .get("image")
+        .or_else(|| part.get("data"))
+        .ok_or_else(|| Error::Protocol("Cursor message is missing image".into()))?;
+    let explicit_mime = part
+        .get("mimeType")
+        .or_else(|| part.get("mediaType"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    if let Some(text) = raw.as_str() {
+        let trimmed = text.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            return Ok(ContentPart::Text {
+                text: format!("[image url: {trimmed}]"),
+            });
+        }
+        let (data_url_mime, b64) = parse_data_url(trimmed);
+        let bytes = decode_base64_bytes(b64)
+            .map_err(|error| Error::Protocol(format!("invalid Cursor image base64: {error}")))?;
+        let mime_type = explicit_mime
+            .or(data_url_mime)
+            .or_else(|| sniff_image_mime(&bytes))
+            .unwrap_or("image/png");
+        return Ok(ContentPart::Image {
+            mime_type: mime_type.into(),
+            data: bytes,
+        });
+    }
+
+    let bytes = decode_json_bytes(raw)
+        .ok_or_else(|| Error::Protocol("Cursor message is missing image".into()))?;
+    let mime_type = explicit_mime
+        .or_else(|| sniff_image_mime(&bytes))
+        .unwrap_or("image/png");
+    Ok(ContentPart::Image {
+        mime_type: mime_type.into(),
+        data: bytes,
+    })
+}
+
+fn decode_file_part(part: &Value) -> Result<ContentPart> {
+    let mime = part
+        .get("mimeType")
+        .or_else(|| part.get("mediaType"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if mime.starts_with("image/") {
+        return decode_image_part(part);
+    }
+    let filename = part
+        .get("filename")
+        .or_else(|| part.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(raw) = part.get("data") {
+        let bytes = if let Some(text) = raw.as_str() {
+            let trimmed = text.trim();
+            let (_, payload) = parse_data_url(trimmed);
+            decode_base64_bytes(payload)
+                .ok()
+                .unwrap_or_else(|| trimmed.as_bytes().to_vec())
+        } else {
+            decode_json_bytes(raw).unwrap_or_default()
+        };
+        if let Ok(text) = String::from_utf8(bytes) {
+            if !text.is_empty() {
+                let header = filename
+                    .map(|name| format!("[file: {name}]\n"))
+                    .unwrap_or_default();
+                return Ok(ContentPart::Text {
+                    text: format!("{header}{text}"),
+                });
+            }
+        }
+    }
+    let label = filename.unwrap_or(if mime.is_empty() { "file" } else { mime });
+    Ok(ContentPart::Text {
+        text: format!("[attached file: {label}]"),
+    })
+}
+
+fn parse_data_url(raw: &str) -> (Option<&str>, &str) {
+    let Some(rest) = raw.strip_prefix("data:") else {
+        return (None, raw);
+    };
+    let Some((meta, data)) = rest.split_once(',') else {
+        return (None, raw);
+    };
+    let mime = meta
+        .split(';')
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    (mime, data.trim())
+}
+
+fn decode_base64_bytes(raw: &str) -> std::result::Result<Vec<u8>, base64::DecodeError> {
+    let compact: String = raw.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
+    STANDARD
+        .decode(&compact)
+        .or_else(|_| STANDARD_NO_PAD.decode(&compact))
+        .or_else(|_| URL_SAFE.decode(&compact))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(&compact))
+}
+
+fn decode_json_bytes(value: &Value) -> Option<Vec<u8>> {
+    if let Some(items) = value.as_array() {
+        return items
+            .iter()
+            .map(|item| item.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect();
+    }
+    let map = value.as_object()?;
+    if map.get("type").and_then(Value::as_str) == Some("Buffer") {
+        if let Some(items) = map.get("data").and_then(Value::as_array) {
+            return items
+                .iter()
+                .map(|item| item.as_u64().and_then(|n| u8::try_from(n).ok()))
+                .collect();
+        }
+    }
+    if map.is_empty() {
+        return None;
+    }
+    let mut indexed = Vec::with_capacity(map.len());
+    for (key, val) in map {
+        let index = key.parse::<usize>().ok()?;
+        let byte = val.as_u64().and_then(|n| u8::try_from(n).ok())?;
+        indexed.push((index, byte));
+    }
+    indexed.sort_unstable_by_key(|(index, _)| *index);
+    Some(indexed.into_iter().map(|(_, byte)| byte).collect())
+}
+
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
 }
 
 fn decode_assistant(value: &Value, internal_id: &str) -> Result<MessageContent> {

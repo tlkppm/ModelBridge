@@ -49,11 +49,11 @@ pub async fn bootstrap_statsig(
             }
         }
         Ok(response) => {
-            tracing::warn!(status = %response.status, "Cursor Statsig bootstrap was rejected; using local bootstrap");
+            tracing::debug!(status = %response.status, "Cursor Statsig bootstrap was rejected; using local bootstrap");
             local_response(local_loop_enabled)
         }
         Err(error) => {
-            tracing::warn!(%error, "Cursor Statsig bootstrap was unavailable; using local bootstrap");
+            tracing::debug!(%error, "Cursor Statsig bootstrap was unavailable; using local bootstrap");
             local_response(local_loop_enabled)
         }
     }

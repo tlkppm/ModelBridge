@@ -354,7 +354,7 @@ pub async fn stripe_profile(
     let upstream_response = match proxy::forward_buffered(&upstream, request).await {
         Ok(response) => response,
         Err(error) if free_entitlements.is_confirmed_free(&request_headers) => {
-            tracing::warn!(%error, "using cached Free entitlement after Stripe upstream failure");
+            tracing::debug!(%error, "using cached Free entitlement after Stripe upstream failure");
             return local_stripe_profile(origin);
         }
         Err(error) => return Err(error),
@@ -365,7 +365,7 @@ pub async fn stripe_profile(
             &free_entitlements,
             &request_headers,
         ) {
-            tracing::warn!(
+            tracing::debug!(
                 status = %upstream_response.status,
                 "using cached Free entitlement after Stripe upstream failure"
             );

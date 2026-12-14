@@ -269,3 +269,75 @@ fn opaque_cursor_reasoning_signature_round_trips_without_decoding() {
     let encoded = wire_message(&projected[0], "model", None).unwrap();
     assert_eq!(encoded["content"][0]["signature"], signature);
 }
+
+#[test]
+fn cursor_user_image_decodes_local_loop_data_url_uint8array_buffer_and_file_parts() {
+    let png_header: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2];
+    let uint8_obj: serde_json::Map<String, Value> = png_header
+        .iter()
+        .enumerate()
+        .map(|(idx, byte)| (idx.to_string(), json!(*byte)))
+        .collect();
+    let wire = json!({
+        "role": "user",
+        "id": "local-loop-images",
+        "content": [
+            {"type": "image", "data": "data:image/jpeg;base64,/9j/AA=="},
+            {"type": "image", "image": Value::Object(uint8_obj)},
+            {"type": "image", "data": {"type": "Buffer", "data": [71, 73, 70, 56, 57, 97]}},
+            {"type": "image", "image": [1, 2, 3], "mediaType": "image/webp"},
+            {"type": "file", "data": "aGVsbG8=", "mediaType": "text/plain", "filename": "note.txt"},
+            {"type": "file", "data": "AQID", "mimeType": "image/png"},
+        ],
+    });
+    let message = decode(
+        serde_json::to_vec(&wire).unwrap().as_slice(),
+        "cursor-root:local-loop-images".into(),
+    )
+    .unwrap();
+    let MessageContent::Parts { parts } = message.content else {
+        panic!("expected parts");
+    };
+    assert_eq!(parts.len(), 6);
+    assert_eq!(
+        parts[0],
+        ContentPart::Image {
+            mime_type: "image/jpeg".into(),
+            data: vec![0xFF, 0xD8, 0xFF, 0x00],
+        }
+    );
+    assert_eq!(
+        parts[1],
+        ContentPart::Image {
+            mime_type: "image/png".into(),
+            data: png_header,
+        }
+    );
+    assert_eq!(
+        parts[2],
+        ContentPart::Image {
+            mime_type: "image/gif".into(),
+            data: b"GIF89a".to_vec(),
+        }
+    );
+    assert_eq!(
+        parts[3],
+        ContentPart::Image {
+            mime_type: "image/webp".into(),
+            data: vec![1, 2, 3],
+        }
+    );
+    assert_eq!(
+        parts[4],
+        ContentPart::Text {
+            text: "[file: note.txt]\nhello".into(),
+        }
+    );
+    assert_eq!(
+        parts[5],
+        ContentPart::Image {
+            mime_type: "image/png".into(),
+            data: vec![1, 2, 3],
+        }
+    );
+}

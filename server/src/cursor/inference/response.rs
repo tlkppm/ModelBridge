@@ -32,6 +32,7 @@ struct ActiveTool {
     name: String,
     args: String,
     ended: bool,
+    completed_emitted: bool,
 }
 
 pub async fn stream_provider_invocation<F>(
@@ -78,6 +79,7 @@ pub async fn stream_provider_invocation<F>(
 
     let mut part_order: Vec<i32> = Vec::new();
     let mut tools: BTreeMap<usize, ActiveTool> = BTreeMap::new();
+    let mut active_streaming_tool: Option<usize> = None;
     let mut replay_state: Option<ProviderReplayState> = None;
     let mut saw_done = false;
     let mut failure: Option<Error> = None;
@@ -286,6 +288,10 @@ pub async fn stream_provider_invocation<F>(
                         &mut text_parts,
                         &mut part_order,
                     );
+                    if tools.values().any(|existing| existing.call_id == call_id) {
+                        continue;
+                    }
+                    let start_now = active_streaming_tool.is_none();
                     tools.insert(
                         index,
                         ActiveTool {
@@ -293,34 +299,18 @@ pub async fn stream_provider_invocation<F>(
                             name: name.clone(),
                             args: String::new(),
                             ended: false,
+                            completed_emitted: false,
                         },
                     );
-                    if !send_response(
-                        &mut emit,
-                        &invocation_id,
-                        Response::ToolCallPart(InferenceToolCallStreamPart {
-                            tool_call_id: call_id,
-                            tool_name: name,
-                            args: String::new(),
-                            is_complete: false,
-                            tool_index: Some(index as i32),
-                            call_signature: None,
-                        }),
-                    ) {
-                        return;
-                    }
-                }
-                ModelEvent::ToolCallArgumentsDelta { index, delta } => {
-                    if let Some(tool) = tools.get_mut(&index) {
-                        tool.args.push_str(&delta);
-                        let call_id = tool.call_id.clone();
+                    if start_now {
+                        active_streaming_tool = Some(index);
                         if !send_response(
                             &mut emit,
                             &invocation_id,
                             Response::ToolCallPart(InferenceToolCallStreamPart {
                                 tool_call_id: call_id,
-                                tool_name: String::new(),
-                                args: delta,
+                                tool_name: name,
+                                args: String::new(),
                                 is_complete: false,
                                 tool_index: Some(index as i32),
                                 call_signature: None,
@@ -330,26 +320,116 @@ pub async fn stream_provider_invocation<F>(
                         }
                     }
                 }
-                ModelEvent::ToolCallEnd { index } => {
+                ModelEvent::ToolCallArgumentsDelta { index, delta } => {
                     if let Some(tool) = tools.get_mut(&index) {
-                        if !tool.ended {
-                            tool.ended = true;
-                            let normalized_args = normalize_tool_args_json(&tool.args);
-                            tool.args = normalized_args.clone();
-                            part_order.push(ASSISTANT_PART_TOOL_CALL);
+                        if tool.ended {
+                            continue;
+                        }
+                        tool.args.push_str(&delta);
+                        if active_streaming_tool == Some(index) && !delta.is_empty() {
+                            let call_id = tool.call_id.clone();
                             if !send_response(
                                 &mut emit,
                                 &invocation_id,
                                 Response::ToolCallPart(InferenceToolCallStreamPart {
-                                    tool_call_id: tool.call_id.clone(),
-                                    tool_name: tool.name.clone(),
-                                    args: normalized_args,
-                                    is_complete: true,
+                                    tool_call_id: call_id,
+                                    tool_name: String::new(),
+                                    args: delta,
+                                    is_complete: false,
                                     tool_index: Some(index as i32),
                                     call_signature: None,
                                 }),
                             ) {
                                 return;
+                            }
+                        }
+                    }
+                }
+                ModelEvent::ToolCallEnd { index } => {
+                    if let Some(tool) = tools.get_mut(&index) {
+                        if !tool.ended {
+                            tool.ended = true;
+                            tool.args = normalize_tool_args_json(&tool.args);
+                        }
+                    }
+                    if active_streaming_tool == Some(index) || active_streaming_tool.is_none() {
+                        if let Some(tool) = tools.get_mut(&index) {
+                            if tool.ended && !tool.completed_emitted {
+                                tool.completed_emitted = true;
+                                part_order.push(ASSISTANT_PART_TOOL_CALL);
+                                if !send_response(
+                                    &mut emit,
+                                    &invocation_id,
+                                    Response::ToolCallPart(InferenceToolCallStreamPart {
+                                        tool_call_id: tool.call_id.clone(),
+                                        tool_name: tool.name.clone(),
+                                        args: tool.args.clone(),
+                                        is_complete: true,
+                                        tool_index: Some(index as i32),
+                                        call_signature: None,
+                                    }),
+                                ) {
+                                    return;
+                                }
+                            }
+                        }
+                        if active_streaming_tool == Some(index) {
+                            active_streaming_tool = None;
+                        }
+                        for (next_index, next_tool) in &mut tools {
+                            if next_tool.completed_emitted {
+                                continue;
+                            }
+                            if next_tool.ended {
+                                next_tool.completed_emitted = true;
+                                part_order.push(ASSISTANT_PART_TOOL_CALL);
+                                if !send_response(
+                                    &mut emit,
+                                    &invocation_id,
+                                    Response::ToolCallPart(InferenceToolCallStreamPart {
+                                        tool_call_id: next_tool.call_id.clone(),
+                                        tool_name: next_tool.name.clone(),
+                                        args: next_tool.args.clone(),
+                                        is_complete: true,
+                                        tool_index: Some(*next_index as i32),
+                                        call_signature: None,
+                                    }),
+                                ) {
+                                    return;
+                                }
+                            } else {
+                                active_streaming_tool = Some(*next_index);
+                                if !send_response(
+                                    &mut emit,
+                                    &invocation_id,
+                                    Response::ToolCallPart(InferenceToolCallStreamPart {
+                                        tool_call_id: next_tool.call_id.clone(),
+                                        tool_name: next_tool.name.clone(),
+                                        args: String::new(),
+                                        is_complete: false,
+                                        tool_index: Some(*next_index as i32),
+                                        call_signature: None,
+                                    }),
+                                ) {
+                                    return;
+                                }
+                                if !next_tool.args.is_empty()
+                                    && !send_response(
+                                        &mut emit,
+                                        &invocation_id,
+                                        Response::ToolCallPart(InferenceToolCallStreamPart {
+                                            tool_call_id: next_tool.call_id.clone(),
+                                            tool_name: String::new(),
+                                            args: next_tool.args.clone(),
+                                            is_complete: false,
+                                            tool_index: Some(*next_index as i32),
+                                            call_signature: None,
+                                        }),
+                                    )
+                                {
+                                    return;
+                                }
+                                break;
                             }
                         }
                     }
@@ -419,11 +499,38 @@ pub async fn stream_provider_invocation<F>(
         &mut part_order,
     );
 
+    if let Some(active_index) = active_streaming_tool.take() {
+        if let Some(tool) = tools.get_mut(&active_index) {
+            if !tool.completed_emitted {
+                if !tool.ended {
+                    tool.ended = true;
+                    tool.args = normalize_tool_args_json(&tool.args);
+                }
+                tool.completed_emitted = true;
+                part_order.push(ASSISTANT_PART_TOOL_CALL);
+                let _ = send_response(
+                    &mut emit,
+                    &invocation_id,
+                    Response::ToolCallPart(InferenceToolCallStreamPart {
+                        tool_call_id: tool.call_id.clone(),
+                        tool_name: tool.name.clone(),
+                        args: tool.args.clone(),
+                        is_complete: true,
+                        tool_index: Some(active_index as i32),
+                        call_signature: None,
+                    }),
+                );
+            }
+        }
+    }
+
     for (index, tool) in &mut tools {
-        if !tool.ended {
-            tool.ended = true;
-            let normalized_args = normalize_tool_args_json(&tool.args);
-            tool.args = normalized_args.clone();
+        if !tool.completed_emitted {
+            if !tool.ended {
+                tool.ended = true;
+                tool.args = normalize_tool_args_json(&tool.args);
+            }
+            tool.completed_emitted = true;
             part_order.push(ASSISTANT_PART_TOOL_CALL);
             let _ = send_response(
                 &mut emit,
@@ -431,7 +538,7 @@ pub async fn stream_provider_invocation<F>(
                 Response::ToolCallPart(InferenceToolCallStreamPart {
                     tool_call_id: tool.call_id.clone(),
                     tool_name: tool.name.clone(),
-                    args: normalized_args,
+                    args: tool.args.clone(),
                     is_complete: true,
                     tool_index: Some(*index as i32),
                     call_signature: None,

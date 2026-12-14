@@ -190,7 +190,7 @@ pub async fn build_run_ready(
         }),
         non_file_rules,
         accepts_client_heartbeat: true,
-        accepts_agent_events: false,
+        accepts_agent_events: true,
         kv_blob_telemetry_enabled: false,
         agent_run_request_log_requested: false,
         metric_labels: BTreeMap::new(),
@@ -360,6 +360,10 @@ fn build_prompt_metadata(
     feature_flags.insert(
         "enableVoiceSendToCallTool".into(),
         RunInferenceFlagValue::boolean(false),
+    );
+    feature_flags.insert(
+        "dynamicToolProfile".into(),
+        RunInferenceFlagValue::string("all-static"),
     );
     feature_flags.insert(
         "enableCloudAsyncSubagents".into(),

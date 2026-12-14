@@ -1,7 +1,7 @@
 //! Aggregates and ranks results from search sources.
-use std::{cmp::Ordering, collections::HashMap};
+use std::{cmp::Ordering, collections::HashMap, time::Duration};
 
-use futures_util::future::join_all;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::store::Store;
 
@@ -9,6 +9,7 @@ use super::{catalog, SearchEngine, SearchHit};
 
 const RRF_K: f64 = 60.0;
 const MAX_RESULTS: usize = 15;
+const SOFT_DEADLINE: Duration = Duration::from_millis(3_500);
 
 #[derive(Clone)]
 pub struct WebSearch {
@@ -71,39 +72,60 @@ impl WebSearch {
                 .map_err(|error| SearchError(format!("HTTP client failed: {error}")))?,
             SearchClient::Direct(client) => client.clone(),
         };
-        let responses = join_all(
-            self.engines
-                .iter()
-                .map(|engine| engine.search(&client, query)),
-        )
-        .await;
+        let mut pending = FuturesUnordered::new();
+        for engine in &self.engines {
+            let client = client.clone();
+            pending.push(async move { (engine.id(), engine.search(&client, query).await) });
+        }
         let mut merged = HashMap::<String, SearchHit>::new();
         let mut failures = Vec::new();
-        for (engine, response) in self.engines.iter().zip(responses) {
+        let soft_deadline = tokio::time::sleep(SOFT_DEADLINE);
+        tokio::pin!(soft_deadline);
+        let mut deadline_reached = false;
+        loop {
+            let next = if deadline_reached {
+                pending.next().await
+            } else {
+                tokio::select! {
+                    item = pending.next() => item,
+                    _ = &mut soft_deadline => {
+                        deadline_reached = true;
+                        if !merged.is_empty() {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            };
+            let Some((engine_id, response)) = next else {
+                break;
+            };
             match response {
                 Ok(results) if !results.is_empty() => {
                     tracing::debug!(
-                        engine = engine.id(),
+                        engine = engine_id,
                         results = results.len(),
                         "search engine completed"
                     );
-                    merge(&mut merged, engine.id(), results)
+                    merge(&mut merged, engine_id, results);
+                    if deadline_reached {
+                        break;
+                    }
                 }
                 Ok(_) => {
-                    tracing::debug!(engine = engine.id(), "search engine returned no results");
-                    failures.push(engine.id().to_string());
+                    tracing::debug!(engine = engine_id, "search engine returned no results");
+                    failures.push(engine_id.to_string());
                 }
                 Err(error) => {
-                    tracing::warn!(engine = engine.id(), %error, "search engine failed");
-                    failures.push(engine.id().to_string());
+                    tracing::debug!(engine = engine_id, %error, "search engine failed");
+                    failures.push(engine_id.to_string());
                 }
             }
         }
         if merged.is_empty() {
-            return Err(SearchError(format!(
-                "no results from engines: {}",
-                failures.join(", ")
-            )));
+            let summary = failures.join(", ");
+            tracing::warn!(query, engines = %summary, "all federated search engines failed");
+            return Err(SearchError(format!("no results from engines: {summary}")));
         }
         let mut results = merged.into_values().collect::<Vec<_>>();
         results.sort_by(|left, right| {
@@ -246,5 +268,22 @@ mod tests {
         ] {
             assert!(!web_ids.contains(&vertical));
         }
+        assert!(!web_ids.contains(&"ecosia"));
+        assert!(!web_ids.contains(&"mojeek"));
+    }
+
+    #[test]
+    fn npm_engine_skips_long_or_site_scoped_queries() {
+        let npm = catalog::engines()
+            .into_iter()
+            .find(|engine| engine.id() == "npm")
+            .expect("npm engine present");
+        let SearchEngine::Json(npm) = npm else {
+            panic!("npm should be a JSON engine");
+        };
+        assert!(npm.accepts_query("react-router"));
+        assert!(!npm.accepts_query("a"));
+        assert!(!npm.accepts_query(&"a".repeat(65)));
+        assert!(!npm.accepts_query("site:example.com react"));
     }
 }

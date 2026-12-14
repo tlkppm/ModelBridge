@@ -23,20 +23,20 @@ use crate::{
             connect::{self, END_STREAM_FLAG},
             inference::{
                 inference_content_part, inference_core_message, inference_stream_response,
-                run_inference_client_message, run_inference_server_message, run_x_search_response,
-                InferenceAgentTool, InferenceContentPart, InferenceContentParts,
-                InferenceCoreMessage, InferenceImagePart, InferenceModelConfig,
-                InferenceReasoningPart, InferenceRequestedModel, InferenceStreamRequest,
-                InferenceTextPart, InferenceToolCall, InferenceToolResultContent,
-                InferenceToolResultPart, RunDescribeImageRequest, RunDescribeImageResponse,
-                RunInferenceCancelInvocation, RunInferenceClientMessage,
-                RunInferenceCompressedRequest, RunInferenceFinishRun, RunInferenceInvokeModel,
-                RunInferenceResolveSubagentModels, RunInferenceRunRequest,
-                RunInferenceServerMessage, RunXSearchRequest, RunXSearchResponse,
-                StartRunInferenceImagePrecaptionRequest, StartRunInferenceImagePrecaptionResponse,
-                ASSISTANT_PART_REASONING, ASSISTANT_PART_TEXT, ASSISTANT_PART_TOOL_CALL,
-                ENCODING_ZSTD, PRECAPTION_OUTCOME_NOT_NEEDED, ROLE_ASSISTANT, ROLE_SYSTEM,
-                ROLE_TOOL, ROLE_USER,
+                run_inference_client_message, run_inference_flag_value,
+                run_inference_server_message, run_x_search_response, InferenceAgentTool,
+                InferenceContentPart, InferenceContentParts, InferenceCoreMessage,
+                InferenceImagePart, InferenceModelConfig, InferenceReasoningPart,
+                InferenceRequestedModel, InferenceStreamRequest, InferenceTextPart,
+                InferenceToolCall, InferenceToolResultContent, InferenceToolResultPart,
+                RunDescribeImageRequest, RunDescribeImageResponse, RunInferenceCancelInvocation,
+                RunInferenceClientMessage, RunInferenceCompressedRequest, RunInferenceFinishRun,
+                RunInferenceInvokeModel, RunInferenceResolveSubagentModels, RunInferenceRunRequest,
+                RunInferenceServerMessage, RunWebSearchRequest, RunWebSearchResponse,
+                RunXSearchRequest, RunXSearchResponse, StartRunInferenceImagePrecaptionRequest,
+                StartRunInferenceImagePrecaptionResponse, ASSISTANT_PART_REASONING,
+                ASSISTANT_PART_TEXT, ASSISTANT_PART_TOOL_CALL, ENCODING_ZSTD,
+                PRECAPTION_OUTCOME_NOT_NEEDED, ROLE_ASSISTANT, ROLE_SYSTEM, ROLE_TOOL, ROLE_USER,
             },
             proto::aiserver::v1 as ai,
         },
@@ -240,6 +240,7 @@ async fn run_ready_satisfies_harness_invariants_and_subagent_resolution() {
 
     assert!(ready.supports_self_summary);
     assert!(ready.accepts_client_heartbeat);
+    assert!(ready.accepts_agent_events);
     assert!(ready.accepts_aborted_finish);
     assert!(ready.accepts_subagent_model_resolution);
     assert!(!ready.accepts_delta_invocations);
@@ -283,6 +284,14 @@ async fn run_ready_satisfies_harness_invariants_and_subagent_resolution() {
     assert!(!meta.use_dsv3_harness);
     assert_eq!(meta.self_identity_name, "My Claude");
     assert_eq!(meta.agent_token_limit, Some(256_000));
+    assert_eq!(
+        meta.feature_flags
+            .get("dynamicToolProfile")
+            .and_then(|flag| flag.value.as_ref()),
+        Some(&run_inference_flag_value::Value::StringValue(
+            "all-static".into()
+        ))
+    );
 
     let mode_ids: Vec<&str> = meta
         .agent_mode_configs
@@ -1154,6 +1163,39 @@ async fn router_splits_byok_vs_official_run_inference_and_handles_side_rpcs_and_
         Some(run_x_search_response::Result::Error(_))
     ));
 
+    let web_search_req = RunWebSearchRequest {
+        search_term: String::new(),
+        model_id: "grok-4.7".into(),
+        call_signature: Some("signed-by-cursor".into()),
+        ..Default::default()
+    };
+    let web_search_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(side_tools::RUN_WEB_SEARCH_PATH)
+                .header(header::CONTENT_TYPE, "application/proto")
+                .header(
+                    crate::api::cursor::proxy::UPSTREAM_URL_HEADER,
+                    "http://127.0.0.1:1/aiserver.v1.AiService/RunWebSearch",
+                )
+                .body(Body::from(web_search_req.encode_to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(web_search_resp.status(), StatusCode::OK);
+    let body = to_bytes(web_search_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let decoded_web = RunWebSearchResponse::decode(body.as_ref()).unwrap();
+    assert!(decoded_web.documents.is_empty());
+    assert!(decoded_web
+        .answer
+        .as_deref()
+        .is_some_and(|answer| answer.contains("query is empty")));
+
     let telemetry_resp = app
         .clone()
         .oneshot(
@@ -1169,4 +1211,88 @@ async fn router_splits_byok_vs_official_run_inference_and_handles_side_rpcs_and_
     assert_eq!(telemetry_resp.status(), StatusCode::OK);
 
     registry.shutdown().await;
+}
+
+#[tokio::test]
+async fn stream_provider_invocation_serializes_parallel_tool_calls_without_overlap() {
+    let events = vec![
+        Ok(ModelEvent::Start {
+            model_call_id: "call-1".into(),
+        }),
+        Ok(ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "tc-a".into(),
+            name: "Read".into(),
+        }),
+        Ok(ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{\"path\":\"a".into(),
+        }),
+        Ok(ModelEvent::ToolCallStart {
+            index: 1,
+            call_id: "tc-b".into(),
+            name: "Read".into(),
+        }),
+        Ok(ModelEvent::ToolCallArgumentsDelta {
+            index: 1,
+            delta: "{\"path\":\"b.rs\"}".into(),
+        }),
+        Ok(ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: ".rs\"}".into(),
+        }),
+        Ok(ModelEvent::ToolCallEnd { index: 0 }),
+        Ok(ModelEvent::ToolCallEnd { index: 1 }),
+        Ok(ModelEvent::Done(FinishReason::ToolUse)),
+    ];
+    let provider_stream: ProviderStream = Box::pin(stream::iter(events));
+    let replay_cache = Arc::new(ReplayStateCache::default());
+    let mut emitted = Vec::new();
+    super::response::stream_provider_invocation(
+        "inv-parallel".into(),
+        "test-model".into(),
+        200_000,
+        provider_stream,
+        replay_cache,
+        |payload| {
+            emitted.push(payload);
+            true
+        },
+        CancellationToken::new(),
+    )
+    .await;
+
+    let mut active_id: Option<String> = None;
+    let mut completed_ids = Vec::new();
+    for payload in emitted {
+        let run_inference_server_message::Message::InvocationResponse(resp) = payload else {
+            continue;
+        };
+        let Some(inference_stream_response::Response::ToolCallPart(part)) =
+            resp.response.and_then(|r| r.response)
+        else {
+            continue;
+        };
+        assert!(
+            !completed_ids.contains(&part.tool_call_id),
+            "received chunk for already completed tool_call_id {}",
+            part.tool_call_id
+        );
+        if let Some(current) = &active_id {
+            assert_eq!(
+                current, &part.tool_call_id,
+                "overlapping tool call stream: active={current}, got={}",
+                part.tool_call_id
+            );
+        }
+        if part.is_complete {
+            completed_ids.push(part.tool_call_id);
+            active_id = None;
+        } else {
+            active_id = Some(part.tool_call_id);
+        }
+    }
+
+    assert_eq!(completed_ids, vec!["tc-a", "tc-b"]);
+    assert!(active_id.is_none());
 }
