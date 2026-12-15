@@ -424,6 +424,12 @@ export interface OverviewMetrics {
   cache_read_tokens: number;
   cache_write_tokens: number;
   output_tokens: number;
+  estimated_cost_usd?: number;
+  input_cost_usd?: number;
+  output_cost_usd?: number;
+  cache_read_cost_usd?: number;
+  cache_write_cost_usd?: number;
+  pricing_source?: string;
 }
 
 export type TokenUsageGranularity = "minute" | "hour" | "day";
@@ -548,6 +554,8 @@ export interface LlmCall {
   error_kind: string | null;
   error_message: string | null;
   detailed: boolean;
+  unit_price?: OfficialModelPrice;
+  pricing_source?: string;
 }
 
 export interface CallDetail {

@@ -18,8 +18,8 @@ use crate::{
     model::{
         ContentPart, CursorRunTraceArtifact, CursorRunTraceSummary, LlmCallRequest,
         LlmCallResponseChunk, LlmCallSummary, ModelConfig, ModelConfigInput, ModelInvocation,
-        ModelRequest, ModelSpec, ModelType, OfficialPricingCatalog, Overview, ProjectedContent,
-        ProjectedMessage, PromptSpec, ProviderType, Role,
+        ModelRequest, ModelSpec, ModelType, OfficialModelPrice, OfficialPricingCatalog, Overview,
+        ProjectedContent, ProjectedMessage, PromptSpec, ProviderType, Role,
     },
     plugin::{PluginDescriptor, PluginRegistry, PluginRuntime, PluginRuntimeStatus},
     provider::{is_valid_response_event, ModelEvent, Provider},
@@ -123,6 +123,8 @@ pub struct CallSummary {
     pub call: LlmCallSummary,
     pub call_kind: &'static str,
     pub route: &'static str,
+    pub unit_price: OfficialModelPrice,
+    pub pricing_source: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -401,9 +403,70 @@ impl ControlService {
         model_hashes: Option<&str>,
         bucket_ms: Option<i64>,
     ) -> Result<Overview> {
-        self.store
+        let mut overview = self
+            .store
             .overview(start_ms, end_ms, model_hashes, bucket_ms)
-            .await
+            .await?;
+        let rows = self
+            .store
+            .overview_model_usage(start_ms, end_ms, model_hashes)
+            .await?;
+        let fallback = self.store.pricing_settings().await.unwrap_or_default();
+
+        let mut input_cost_usd = 0.0_f64;
+        let mut output_cost_usd = 0.0_f64;
+        let mut cache_read_cost_usd = 0.0_f64;
+        let mut cache_write_cost_usd = 0.0_f64;
+        let mut official_source: Option<String> = None;
+        let mut used_fallback = false;
+
+        for row in rows {
+            let resolved = self.pricing_catalog.resolve_call(
+                &row.model_id,
+                &row.display_name,
+                row.fast,
+                &fallback,
+            );
+            let price = resolved.unit_price;
+            input_cost_usd += row.input_tokens as f64 / 1_000_000.0 * price.input_per_million;
+            output_cost_usd += row.output_tokens as f64 / 1_000_000.0 * price.output_per_million;
+            cache_read_cost_usd +=
+                row.cache_read_tokens as f64 / 1_000_000.0 * price.cache_read_per_million;
+            cache_write_cost_usd +=
+                row.cache_write_tokens as f64 / 1_000_000.0 * price.cache_write_per_million;
+            if resolved.matched_official {
+                official_source = Some(resolved.pricing_source);
+            } else {
+                used_fallback = true;
+            }
+        }
+
+        let sanitize = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+        overview.metrics.input_cost_usd = sanitize(input_cost_usd);
+        overview.metrics.output_cost_usd = sanitize(output_cost_usd);
+        overview.metrics.cache_read_cost_usd = sanitize(cache_read_cost_usd);
+        overview.metrics.cache_write_cost_usd = sanitize(cache_write_cost_usd);
+        overview.metrics.estimated_cost_usd = sanitize(
+            overview.metrics.input_cost_usd
+                + overview.metrics.output_cost_usd
+                + overview.metrics.cache_read_cost_usd
+                + overview.metrics.cache_write_cost_usd,
+        );
+        overview.metrics.pricing_source = match (official_source, used_fallback) {
+            (Some(source), false) => source,
+            (Some(_), true) => "mixed".to_owned(),
+            (None, true) => "fallback".to_owned(),
+            (None, false) => {
+                let status = self.pricing_catalog.status();
+                if status.model_count > 0 && !status.source.is_empty() {
+                    status.source
+                } else {
+                    "fallback".to_owned()
+                }
+            }
+        };
+
+        Ok(overview)
     }
 
     pub async fn create_models(&self, models: &[ModelConfigInput]) -> Result<Vec<ModelConfig>> {
@@ -645,6 +708,7 @@ impl ControlService {
     }
 
     pub async fn calls(&self, limit: i64) -> Result<Vec<CallSummary>> {
+        let fallback = self.store.pricing_settings().await.unwrap_or_default();
         let mut calls = self
             .store
             .llm_calls(limit)
@@ -652,10 +716,18 @@ impl ControlService {
             .into_iter()
             .map(|call| {
                 let route = call_route(&call.run_id);
+                let resolved = self.pricing_catalog.resolve_call(
+                    &call.model_id,
+                    &call.display_name,
+                    call.fast.unwrap_or(false),
+                    &fallback,
+                );
                 CallSummary {
                     call,
                     call_kind: "provider_llm",
                     route,
+                    unit_price: resolved.unit_price,
+                    pricing_source: resolved.pricing_source,
                 }
             })
             .collect::<Vec<_>>();
@@ -664,7 +736,7 @@ impl ControlService {
                 .official_cursor_traces(limit)
                 .await?
                 .into_iter()
-                .map(official_call),
+                .map(|trace| official_call(trace, &self.pricing_catalog, &fallback)),
         );
         calls.sort_by_key(|call| std::cmp::Reverse(call.call.created_at_ms));
         calls.truncate(limit.clamp(1, 500) as usize);
@@ -672,9 +744,16 @@ impl ControlService {
     }
 
     pub async fn call(&self, call_id: &str) -> Result<CallDetail> {
+        let fallback = self.store.pricing_settings().await.unwrap_or_default();
         if let Some(call) = self.store.llm_call(call_id).await? {
             let cursor_trace = self.cursor_trace_detail(&call.run_id).await?;
             let route = call_route(&call.run_id);
+            let resolved = self.pricing_catalog.resolve_call(
+                &call.model_id,
+                &call.display_name,
+                call.fast.unwrap_or(false),
+                &fallback,
+            );
             return Ok(CallDetail {
                 request: self.store.llm_call_request(call_id).await?,
                 response_chunks: self.store.llm_call_chunks(call_id).await?,
@@ -682,6 +761,8 @@ impl ControlService {
                     call,
                     call_kind: "provider_llm",
                     route,
+                    unit_price: resolved.unit_price,
+                    pricing_source: resolved.pricing_source,
                 },
                 cursor_trace,
             });
@@ -694,7 +775,7 @@ impl ControlService {
             .filter(|trace| trace.route == "cursor_official")
             .ok_or_else(|| Error::RunNotFound(format!("call {call_id}")))?;
         Ok(CallDetail {
-            call: official_call(trace.clone()),
+            call: official_call(trace.clone(), &self.pricing_catalog, &fallback),
             request: None,
             response_chunks: Vec::new(),
             cursor_trace: Some(self.cursor_trace_detail_from(trace).await?),
@@ -879,8 +960,13 @@ fn call_route(run_id: &str) -> &'static str {
     }
 }
 
-fn official_call(trace: CursorRunTraceSummary) -> CallSummary {
+fn official_call(
+    trace: CursorRunTraceSummary,
+    pricing_catalog: &OfficialPricingCatalog,
+    fallback: &TokenPricingSettings,
+) -> CallSummary {
     let model_id = trace.model_id.clone().unwrap_or_else(|| "Cursor".into());
+    let resolved = pricing_catalog.resolve_call(&model_id, &model_id, false, fallback);
     let ttfb = trace
         .first_response_at_ms
         .map(|value| (value - trace.received_at_ms).max(0));
@@ -939,6 +1025,8 @@ fn official_call(trace: CursorRunTraceSummary) -> CallSummary {
         },
         call_kind: "cursor_official",
         route: "cursor_official",
+        unit_price: resolved.unit_price,
+        pricing_source: resolved.pricing_source,
     }
 }
 

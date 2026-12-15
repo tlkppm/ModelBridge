@@ -20,6 +20,17 @@ const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverviewModelUsageRow {
+    pub model_id: String,
+    pub display_name: String,
+    pub fast: bool,
+    pub input_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub output_tokens: i64,
+}
+
 impl Store {
     pub async fn overview(
         &self,
@@ -83,6 +94,7 @@ impl Store {
             cache_read_tokens,
             cache_write_tokens,
             output_tokens,
+            ..OverviewMetrics::default()
         };
 
         let (token_usage_granularity, bucket_ms, series_start_ms, bucket_count) =
@@ -143,6 +155,53 @@ impl Store {
             token_usage_series,
         })
     }
+
+    pub async fn overview_model_usage(
+        &self,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+        model_hashes: Option<&str>,
+    ) -> Result<Vec<OverviewModelUsageRow>> {
+        let rows = sqlx::query(&format!(
+            "SELECT
+                COALESCE(TRIM(model_id), '') AS model_id,
+                COALESCE(TRIM(display_name), '') AS display_name,
+                COALESCE(fast, 0) AS fast,
+                COALESCE(SUM({fresh_input}), 0) AS input_tokens,
+                COALESCE(SUM(COALESCE(cache_read_tokens, 0)), 0) AS cache_read_tokens,
+                COALESCE(SUM(COALESCE(cache_write_tokens, 0)), 0) AS cache_write_tokens,
+                COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS output_tokens
+             FROM llm_calls
+             WHERE (? IS NULL OR created_at_ms >= ?)
+               AND (? IS NULL OR created_at_ms < ?)
+               AND (? IS NULL OR model_hash IN (SELECT value FROM json_each(?)))
+             GROUP BY COALESCE(TRIM(model_id), ''), COALESCE(TRIM(display_name), ''), COALESCE(fast, 0)",
+            fresh_input = fresh_input_sql(),
+        ))
+        .bind(start_ms)
+        .bind(start_ms)
+        .bind(end_ms)
+        .bind(end_ms)
+        .bind(model_hashes)
+        .bind(model_hashes)
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter()
+            .map(|row| {
+                let fast_flag: i64 = row.try_get("fast")?;
+                Ok(OverviewModelUsageRow {
+                    model_id: row.try_get("model_id")?,
+                    display_name: row.try_get("display_name")?,
+                    fast: fast_flag != 0,
+                    input_tokens: non_negative(row.try_get("input_tokens")?),
+                    cache_read_tokens: non_negative(row.try_get("cache_read_tokens")?),
+                    cache_write_tokens: non_negative(row.try_get("cache_write_tokens")?),
+                    output_tokens: non_negative(row.try_get("output_tokens")?),
+                })
+            })
+            .collect()
+    }
 }
 
 fn token_usage_buckets(
@@ -201,9 +260,9 @@ fn token_usage_buckets(
     )
 }
 
-fn fresh_input_sql() -> &'static str {
+pub(super) fn fresh_input_sql() -> &'static str {
     "CASE
-        WHEN request_type = 'anthropic' THEN MAX(0, COALESCE(input_tokens, 0))
+        WHEN request_type IN ('anthropic', 'messages') THEN MAX(0, COALESCE(input_tokens, 0))
         ELSE MAX(0, COALESCE(input_tokens, 0)
             - COALESCE(cache_read_tokens, 0)
             - COALESCE(cache_write_tokens, 0))

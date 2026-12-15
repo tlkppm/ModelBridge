@@ -74,6 +74,7 @@ export function PricingSettingsCard() {
       setSyncingCatalog(true);
       const next = await api.syncOfficialPricing();
       setCatalog(next);
+      await appStore.refresh();
       notify.success(t("已同步上游官方定价（{count} 个模型）", { count: next.model_count }));
     } catch (cause) {
       notify.error(cause instanceof Error ? cause.message : String(cause));

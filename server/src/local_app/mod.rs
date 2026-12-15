@@ -8,11 +8,12 @@ mod proxy;
 mod settings;
 pub mod ui_patch;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     store::{Store, TabMode, TabSettings},
@@ -20,6 +21,8 @@ use crate::{
 };
 
 use self::{ca::CaManager, proxy::ProxyRuntime};
+
+const UI_PATCH_WATCH_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) fn proxy_host_allowed(host: &str) -> bool {
     proxy::is_cursor_host(host)
@@ -83,6 +86,7 @@ struct Inner {
     backend_addr: RwLock<Option<SocketAddr>>,
     tab_mode: Arc<RwLock<TabMode>>,
     proxy: Mutex<ProxyRuntime>,
+    ui_patch_watch: Mutex<Option<(SocketAddr, CancellationToken)>>,
 }
 
 impl CursorHarness {
@@ -95,8 +99,26 @@ impl CursorHarness {
                 backend_addr: RwLock::new(None),
                 tab_mode: Arc::new(RwLock::new(TabMode::default())),
                 proxy: Mutex::new(ProxyRuntime::default()),
+                ui_patch_watch: Mutex::new(None),
             }),
         })
+    }
+
+    pub async fn sync_on_startup(&self) {
+        let Ok(enabled) = self.inner.store.cursor_takeover_enabled().await else {
+            return;
+        };
+        if !enabled {
+            return;
+        }
+        let Ok(ca) = self.inner.ca.state() else {
+            return;
+        };
+        if matches!(ca, CaState::Ready) && self.inner.backend_addr.read().is_some() {
+            if let Err(error) = self.enable().await {
+                tracing::warn!(%error, "startup Cursor harness enable skipped");
+            }
+        }
     }
 
     pub fn set_backend_addr(&self, addr: SocketAddr) {
@@ -203,8 +225,10 @@ impl CursorHarness {
         }
         if proxy.running() {
             if let Some(url) = proxy.url() {
-                apply_cursor_configuration(&url, backend_addr).await?;
+                apply_cursor_configuration(&url, backend_addr, false).await?;
             }
+            drop(proxy);
+            self.start_ui_patch_watcher(backend_addr).await;
             return Ok(());
         }
         let ca = self.inner.ca.load()?;
@@ -222,14 +246,17 @@ impl CursorHarness {
             proxy.stop().await;
             return Err(error);
         }
-        if let Err(error) = apply_cursor_configuration(&url, backend_addr).await {
+        if let Err(error) = apply_cursor_configuration(&url, backend_addr, true).await {
             proxy.stop().await;
             return Err(error);
         }
+        drop(proxy);
+        self.start_ui_patch_watcher(backend_addr).await;
         Ok(())
     }
 
     pub async fn disable(&self) -> Result<()> {
+        self.stop_ui_patch_watcher().await;
         settings::clear_proxy_settings()?;
         if let Err(error) = tokio::task::spawn_blocking(ui_patch::restore_if_patched)
             .await
@@ -241,16 +268,74 @@ impl CursorHarness {
         self.inner.proxy.lock().await.stop().await;
         Ok(())
     }
+
+    async fn start_ui_patch_watcher(&self, backend_addr: SocketAddr) {
+        let mut guard = self.inner.ui_patch_watch.lock().await;
+        if let Some((current_addr, token)) = guard.as_ref() {
+            if *current_addr == backend_addr && !token.is_cancelled() {
+                return;
+            }
+            token.cancel();
+        }
+        let token = CancellationToken::new();
+        *guard = Some((backend_addr, token.clone()));
+        drop(guard);
+
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(UI_PATCH_WATCH_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    () = token.cancelled() => break,
+                    _ = interval.tick() => {
+                        match tokio::task::spawn_blocking(move || ui_patch::ensure_applied_if_needed(backend_addr)).await {
+                            Ok(Ok(Some(outcome))) => {
+                                tracing::info!(
+                                    app_dir = %outcome.app_dir.display(),
+                                    applied_hooks = outcome.applied_hooks,
+                                    "auto-reapplied PrismGate UI patch after Grok Build update"
+                                );
+                            }
+                            Ok(Ok(None)) => {}
+                            Ok(Err(error)) => {
+                                tracing::warn!(%error, "auto UI patch follow check failed");
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "auto UI patch follow task panicked");
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    async fn stop_ui_patch_watcher(&self) {
+        if let Some((_, token)) = self.inner.ui_patch_watch.lock().await.take() {
+            token.cancel();
+        }
+    }
 }
 
-async fn apply_cursor_configuration(proxy_url: &str, backend_addr: SocketAddr) -> Result<()> {
+async fn apply_cursor_configuration(
+    proxy_url: &str,
+    backend_addr: SocketAddr,
+    force_ui_patch: bool,
+) -> Result<()> {
     account::inject_if_missing().await?;
     settings::write_proxy_settings(proxy_url)?;
-    if let Err(error) = tokio::task::spawn_blocking(move || ui_patch::ensure_applied(backend_addr))
-        .await
-        .map_err(|error| Error::Store(format!("UI patch task failed: {error}")))
-        .and_then(|res| res)
-    {
+    let patch_result = tokio::task::spawn_blocking(move || {
+        if force_ui_patch {
+            ui_patch::ensure_applied(backend_addr)
+        } else {
+            ui_patch::ensure_applied_if_needed(backend_addr)
+        }
+    })
+    .await
+    .map_err(|error| Error::Store(format!("UI patch task failed: {error}")))
+    .and_then(|res| res);
+    if let Err(error) = patch_result {
         tracing::warn!(%error, "could not apply PrismGate UI patch to Grok Build");
     }
     Ok(())

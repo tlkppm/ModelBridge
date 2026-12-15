@@ -66,20 +66,23 @@ function formatProviderHost(url: string): string {
 
 function callFreshInputTokens(call: LlmCall): number {
   const input = call.input_tokens ?? 0;
-  if (call.request_type === "anthropic") return Math.max(0, input);
+  if (call.request_type === "anthropic" || call.request_type === "messages") {
+    return Math.max(0, input);
+  }
   return Math.max(0, input - (call.cache_read_tokens ?? 0) - (call.cache_write_tokens ?? 0));
 }
 
 function calculateCallCost(call: LlmCall, pricing: TokenPricingSettings): number {
+  const effectivePricing = call.unit_price ?? pricing;
   const freshInput = callFreshInputTokens(call);
   const cacheRead = Math.max(0, call.cache_read_tokens ?? 0);
   const cacheWrite = Math.max(0, call.cache_write_tokens ?? 0);
   const output = Math.max(0, call.output_tokens ?? 0);
   return (
-    (freshInput / 1_000_000) * pricing.input_per_million +
-    (output / 1_000_000) * pricing.output_per_million +
-    (cacheRead / 1_000_000) * pricing.cache_read_per_million +
-    (cacheWrite / 1_000_000) * pricing.cache_write_per_million
+    (freshInput / 1_000_000) * effectivePricing.input_per_million +
+    (output / 1_000_000) * effectivePricing.output_per_million +
+    (cacheRead / 1_000_000) * effectivePricing.cache_read_per_million +
+    (cacheWrite / 1_000_000) * effectivePricing.cache_write_per_million
   );
 }
 

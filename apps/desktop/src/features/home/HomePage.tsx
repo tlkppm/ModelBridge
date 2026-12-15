@@ -284,6 +284,12 @@ export function HomePage() {
     promptTokens: filteredOverview.metrics.prompt_tokens,
     cacheReadTokens: filteredOverview.metrics.cache_read_tokens,
     cacheWriteTokens: filteredOverview.metrics.cache_write_tokens,
+    estimatedCostUsd: filteredOverview.metrics.estimated_cost_usd,
+    inputCostUsd: filteredOverview.metrics.input_cost_usd,
+    outputCostUsd: filteredOverview.metrics.output_cost_usd,
+    cacheReadCostUsd: filteredOverview.metrics.cache_read_cost_usd,
+    cacheWriteCostUsd: filteredOverview.metrics.cache_write_cost_usd,
+    pricingSource: filteredOverview.metrics.pricing_source,
   };
 
   const modelOptions = useMemo<ModelSelectOption[]>(

@@ -26,6 +26,8 @@ export interface CallTokenSummary {
   cacheWriteCost: number;
   outputCost: number;
   totalCost: number;
+  unitPrice: TokenPricingSettings;
+  pricingSource: string;
 }
 
 export function normalizeCallStatus(status: string): NormalizedCallStatus {
@@ -163,6 +165,8 @@ function callFreshInputTokens(call: LlmCall): number {
 }
 
 export function summarizeCallTokens(call: LlmCall, pricing: TokenPricingSettings): CallTokenSummary {
+  const effectivePricing = call.unit_price ?? pricing;
+  const pricingSource = call.pricing_source ?? "fallback";
   const hasTokens =
     call.input_tokens != null ||
     call.output_tokens != null ||
@@ -178,10 +182,10 @@ export function summarizeCallTokens(call: LlmCall, pricing: TokenPricingSettings
   const totalTokens = call.total_tokens != null ? Math.max(0, call.total_tokens) : promptTokens + outputTokens;
   const cacheHitRate = promptTokens > 0 && cacheRead > 0 ? cacheRead / promptTokens : null;
 
-  const inputCost = (freshInput / 1_000_000) * pricing.input_per_million;
-  const cacheReadCost = (cacheRead / 1_000_000) * pricing.cache_read_per_million;
-  const cacheWriteCost = (cacheWrite / 1_000_000) * pricing.cache_write_per_million;
-  const outputCost = (outputTokens / 1_000_000) * pricing.output_per_million;
+  const inputCost = (freshInput / 1_000_000) * effectivePricing.input_per_million;
+  const cacheReadCost = (cacheRead / 1_000_000) * effectivePricing.cache_read_per_million;
+  const cacheWriteCost = (cacheWrite / 1_000_000) * effectivePricing.cache_write_per_million;
+  const outputCost = (outputTokens / 1_000_000) * effectivePricing.output_per_million;
   const totalCost = inputCost + cacheReadCost + cacheWriteCost + outputCost;
 
   return {
@@ -199,7 +203,19 @@ export function summarizeCallTokens(call: LlmCall, pricing: TokenPricingSettings
     cacheWriteCost,
     outputCost,
     totalCost,
+    unitPrice: effectivePricing,
+    pricingSource,
   };
+}
+
+export function formatPricingSourceLabel(source: string): string {
+  if (!source || source === "fallback") return t("兜底单价");
+  if (source === "mixed") return t("官方 + 兜底");
+  return source;
+}
+
+export function formatUnitPriceBrief(price: TokenPricingSettings): string {
+  return `$${price.input_per_million}/$${price.output_per_million} /1M`;
 }
 
 export function formatUsd(amount: number, precise = false): string {

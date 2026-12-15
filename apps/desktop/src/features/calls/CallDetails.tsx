@@ -41,8 +41,10 @@ import {
   formatExactMs,
   formatFullTime,
   formatPercent,
+  formatPricingSourceLabel,
   formatProtocolLabel,
   formatRouteLabel,
+  formatUnitPriceBrief,
   formatUsd,
   getCallStatusMeta,
   getHttpStatusVariant,
@@ -303,7 +305,16 @@ export function CallDetails({ detail, pricing: pricingProp }: CallDetailsProps) 
             tooltip={tokens.hasTokens ? formatInteger(tokens.totalTokens) : undefined}
             badge={
               tokens.hasTokens ? (
-                <Tooltip content={formatUsd(tokens.totalCost, true)}>
+                <Tooltip
+                  content={
+                    <div className="space-y-0.5 font-mono text-xs tabular-nums">
+                      <div>{formatUsd(tokens.totalCost, true)}</div>
+                      <div className="text-secondary">
+                        {formatUnitPriceBrief(tokens.unitPrice)} ({formatPricingSourceLabel(tokens.pricingSource)})
+                      </div>
+                    </div>
+                  }
+                >
                   <span className="inline-flex">
                     <Badge variant="accent" size="sm">
                       <Coins className="h-3 w-3" />

@@ -19,6 +19,7 @@ pub struct ModelUsageRow {
     pub model_label: String,
     pub model_id: String,
     pub call_count: i64,
+    pub fresh_input_tokens: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
@@ -30,6 +31,7 @@ pub struct DailyModelUsageRow {
     pub day_start_ms: i64,
     pub category: String,
     pub model_id: String,
+    pub fresh_input_tokens: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
@@ -409,11 +411,12 @@ impl Store {
         start_ms: i64,
         end_ms: i64,
     ) -> Result<Vec<ModelUsageRow>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(&format!(
             r#"SELECT
                 COALESCE(NULLIF(TRIM(display_name), ''), NULLIF(TRIM(model_id), ''), 'unknown') AS model_label,
                 COALESCE(MAX(NULLIF(TRIM(model_id), '')), '') AS model_id,
                 COUNT(*) AS call_count,
+                COALESCE(SUM({fresh_input}), 0) AS fresh_input_tokens,
                 COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS input_tokens,
                 COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS output_tokens,
                 COALESCE(SUM(COALESCE(cache_read_tokens, 0)), 0) AS cache_read_tokens,
@@ -421,8 +424,9 @@ impl Store {
                FROM llm_calls
                WHERE created_at_ms >= ? AND created_at_ms < ?
                GROUP BY model_label
-               ORDER BY (input_tokens + output_tokens) DESC"#,
-        )
+               ORDER BY (fresh_input_tokens + cache_read_tokens + cache_write_tokens + output_tokens) DESC"#,
+            fresh_input = super::overview::fresh_input_sql(),
+        ))
         .bind(start_ms)
         .bind(end_ms)
         .fetch_all(&self.pool)
@@ -434,6 +438,7 @@ impl Store {
                     model_label: row.try_get("model_label")?,
                     model_id: row.try_get("model_id")?,
                     call_count: row.try_get("call_count")?,
+                    fresh_input_tokens: row.try_get::<i64, _>("fresh_input_tokens")?.max(0),
                     input_tokens: row.try_get("input_tokens")?,
                     output_tokens: row.try_get("output_tokens")?,
                     cache_read_tokens: row.try_get("cache_read_tokens")?,
@@ -448,11 +453,12 @@ impl Store {
         start_ms: i64,
         end_ms: i64,
     ) -> Result<Vec<DailyModelUsageRow>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(&format!(
             r#"SELECT
                 ((created_at_ms / 86400000) * 86400000) AS day_start_ms,
                 COALESCE(NULLIF(TRIM(display_name), ''), NULLIF(TRIM(model_id), ''), 'unknown') AS category,
                 COALESCE(MAX(NULLIF(TRIM(model_id), '')), '') AS model_id,
+                COALESCE(SUM({fresh_input}), 0) AS fresh_input_tokens,
                 COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS input_tokens,
                 COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS output_tokens,
                 COALESCE(SUM(COALESCE(cache_read_tokens, 0)), 0) AS cache_read_tokens,
@@ -461,7 +467,8 @@ impl Store {
                WHERE created_at_ms >= ? AND created_at_ms < ?
                GROUP BY day_start_ms, category
                ORDER BY day_start_ms ASC, category ASC"#,
-        )
+            fresh_input = super::overview::fresh_input_sql(),
+        ))
         .bind(start_ms)
         .bind(end_ms)
         .fetch_all(&self.pool)
@@ -473,6 +480,7 @@ impl Store {
                     day_start_ms: row.try_get("day_start_ms")?,
                     category: row.try_get("category")?,
                     model_id: row.try_get("model_id")?,
+                    fresh_input_tokens: row.try_get::<i64, _>("fresh_input_tokens")?.max(0),
                     input_tokens: row.try_get("input_tokens")?,
                     output_tokens: row.try_get("output_tokens")?,
                     cache_read_tokens: row.try_get("cache_read_tokens")?,

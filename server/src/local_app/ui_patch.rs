@@ -1,124 +1,61 @@
 use std::{
-    collections::BTreeSet,
-    fs,
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
     net::SocketAddr,
+    ops::Range,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
 
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{config::managed_data_dir, Error, Result};
 
-const PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V2__";
-const LEGACY_PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V1__";
+const PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V3__";
+const LEGACY_PATCH_MARKERS: [&str; 2] = ["__PRISMGATE_UI_PATCH_V2__", "__PRISMGATE_UI_PATCH_V1__"];
 const WORKBENCH_REL_PATH: &str = "out/vs/workbench/workbench.desktop.main.js";
 const GLASS_WORKBENCH_REL_PATH: &str = "out/vs/workbench/workbench.glass.main.js";
 const PRODUCT_JSON_NAME: &str = "product.json";
 const CHECKSUM_KEY: &str = "vs/workbench/workbench.desktop.main.js";
 const MANIFEST_NAME: &str = "manifest.json";
+const TAIL_SCAN_BYTES: u64 = 65_536;
 
 const MOLTEN_INDEX_HTML_REL: &str = "molten/dist/renderer/index.html";
 const MOLTEN_POPOUT_HTML_REL: &str = "molten/dist/renderer/popout-chat-window.html";
 const MOLTEN_ASSETS_REL: &str = "molten/dist/renderer/assets";
 
-const ANCHOR_FDD_SPLIT: &str = r#"D=u&&k==="split"?KR(GYi,{children:[IC(xds,{description:o,footnote:s,percentage:a,title:l}),IC(xds,{footnote:i,muted:!0,percentage:n,title:r})]}):null"#;
-const REPLACE_FDD_SPLIT: &str = r#"D=u&&k==="split"?KR(GYi,{children:[IC(xds,{description:o,footnote:void 0,percentage:a,title:l}),IC(xds,{footnote:void 0,muted:!0,percentage:n,title:r})]}):null"#;
+static PATCH_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-const ANCHOR_FDD_GROUP: &str =
-    r#"O=KR(zs.Group,{accessibleLabel:M,variant:"tinted",children:[D,L,N]})"#;
-const REPLACE_FDD_GROUP: &str = r#"O=KR(zs.Group,{accessibleLabel:M,variant:"tinted",children:[D,L,N,IC(globalThis.__prismGateQuotaBars,{xds})]})"#;
-
-const ANCHOR_Y5F_FOOTER: &str = r#"Umt("div",{className:"glass-10cfkro glass-20eq2h glass-193t4r6 glass-fifm61 glass-19aaqeu",children:["View more advanced analytics in the"," ",RT("a",{className:"glass-l1v4ol glass-krqix3 glass-1sur9pj glass-1ypdohk",href:d,onClick:h(d),children:"web dashboard"}),"."]})"#;
-const REPLACE_Y5F_FOOTER: &str = r#"RT(globalThis.__prismGatePersonalUsage,{onOpenUrl:h})"#;
-
-const ANCHOR_RJF_TAIL: &str = r#"t.date?jR(x3d,{clipboardService:e,copyAriaLabel:v(4264,null),copyValue:t.date,title:t.date,children:jR($r,{as:"p",color:"tertiary",size:"sm",children:KCf(t.date)})}):null]})]})})}"#;
-const REPLACE_RJF_TAIL: &str = r#"t.date?jR(x3d,{clipboardService:e,copyAriaLabel:v(4264,null),copyValue:t.date,title:t.date,children:jR($r,{as:"p",color:"tertiary",size:"sm",children:KCf(t.date)})}):null,jR(globalThis.__prismGateAboutCard,{clipboardService:e})]})]})})}"#;
-
-const ANCHOR_AJF_COPY: &str = r#"T=Hie(()=>{t.writeText(n.copyText),o()},[t,n.copyText,o])"#;
-const REPLACE_AJF_COPY: &str = r#"T=Hie(()=>{t.writeText(globalThis.__prismGateFormatAboutCopy(n.copyText)),o()},[t,n.copyText,o])"#;
-
-const ANCHOR_IJF_UPDATE: &str =
-    r#"const d=Hie(()=>{e.executeCommand("update.checkForUpdate").catch(Ji)},[e])"#;
-const REPLACE_IJF_UPDATE: &str = r#"const d=Hie(()=>{globalThis.__prismGateTriggerUpdateCheck(false);e.executeCommand("update.checkForUpdate").catch(Ji)},[e])"#;
-
-const ANCHOR_IDE_CMD_UPDATE: &str = r#"id:"update.checkForUpdate",title:Ols,category:{value:vi(Bi),original:vi(Bi)},f1:!0,precondition:q8.isEqualTo("idle")})}async run(e){return e.get(hw).checkForUpdates(!0)}"#;
-const REPLACE_IDE_CMD_UPDATE: &str = r#"id:"update.checkForUpdate",title:Ols,category:{value:vi(Bi),original:vi(Bi)},f1:!0,precondition:q8.isEqualTo("idle")})}async run(e){globalThis.__prismGateTriggerUpdateCheck?.(true);return e.get(hw).checkForUpdates(!0)}"#;
-
-const ANCHOR_IDE_NATIVE_ABOUT: &str = "async showNativeAboutMessageBox(e,t){const{response:i}=await this.nativeHostService.showMessageBox({type:\"info\",message:e.productName,detail:`\n${t}`,buttons:[v(13058,null),v(13059,null)],targetWindowId:gs().vscodeWindowId});i===0&&await this.clipboardService.writeText(e.copyText)}";
-const REPLACE_IDE_NATIVE_ABOUT: &str = "async showNativeAboutMessageBox(e,t){const __pgDetail=globalThis.__prismGateFormatAboutCopy?globalThis.__prismGateFormatAboutCopy(t):t;const __pgCopy=globalThis.__prismGateFormatAboutCopy?globalThis.__prismGateFormatAboutCopy(e.copyText):e.copyText;const{response:i}=await this.nativeHostService.showMessageBox({type:\"info\",message:e.productName,detail:`\n${__pgDetail}`,buttons:[v(13058,null),v(13059,null)],targetWindowId:gs().vscodeWindowId});i===0&&await this.clipboardService.writeText(__pgCopy)}";
-
-const ANCHOR_GLASS_SPLIT: &str = r#"x=u&&S==="split"?_3(Pqi,{children:[C2(gAo,{description:o,footnote:r,percentage:a,title:l}),C2(gAo,{footnote:n,muted:!0,percentage:i,title:s})]}):null"#;
-const REPLACE_GLASS_SPLIT: &str = r#"x=u&&S==="split"?_3(Pqi,{children:[C2(gAo,{description:o,footnote:void 0,percentage:a,title:l}),C2(gAo,{footnote:void 0,muted:!0,percentage:i,title:s})]}):null"#;
-
-const ANCHOR_GLASS_GROUP: &str =
-    r#"O=_3(Pa.Group,{accessibleLabel:M,variant:"tinted",children:[x,L,N]})"#;
-const REPLACE_GLASS_GROUP: &str = r#"O=_3(Pa.Group,{accessibleLabel:M,variant:"tinted",children:[x,L,N,C2(globalThis.__prismGateQuotaBars,{xds:gAo})]})"#;
-
-const ANCHOR_GLASS_FOOTER: &str = r#"FUt("div",{className:"glass-10cfkro glass-20eq2h glass-193t4r6 glass-fifm61 glass-19aaqeu",children:["View more advanced analytics in the"," ",qP("a",{className:"glass-l1v4ol glass-krqix3 glass-1sur9pj glass-1ypdohk",href:d,onClick:h(d),children:"web dashboard"}),"."]})"#;
-const REPLACE_GLASS_FOOTER: &str = r#"qP(globalThis.__prismGatePersonalUsage,{onOpenUrl:h})"#;
-
-const ANCHOR_GLASS_ABOUT_TAIL: &str = r#"e.date?$3(oMg,{clipboardService:t,copyAriaLabel:E(4264,null),copyValue:e.date,title:e.date,children:$3(It,{as:"p",color:"tertiary",size:"sm",children:jfb(e.date)})}):null]})]})})}"#;
-const REPLACE_GLASS_ABOUT_TAIL: &str = r#"e.date?$3(oMg,{clipboardService:t,copyAriaLabel:E(4264,null),copyValue:e.date,title:e.date,children:$3(It,{as:"p",color:"tertiary",size:"sm",children:jfb(e.date)})}):null,$3(globalThis.__prismGateAboutCard,{clipboardService:t})]})]})})}"#;
-
-const ANCHOR_GLASS_ABOUT_COPY: &str =
-    r#"k=H0e(()=>{e.writeText(i.copyText),o()},[e,i.copyText,o])"#;
-const REPLACE_GLASS_ABOUT_COPY: &str = r#"k=H0e(()=>{e.writeText(globalThis.__prismGateFormatAboutCopy(i.copyText)),o()},[e,i.copyText,o])"#;
-
-const ANCHOR_GLASS_ABOUT_UPDATE: &str =
-    r#"const d=H0e(()=>{t.executeCommand("update.checkForUpdate").catch(Vn)},[t])"#;
-const REPLACE_GLASS_ABOUT_UPDATE: &str = r#"const d=H0e(()=>{globalThis.__prismGateTriggerUpdateCheck(false);t.executeCommand("update.checkForUpdate").catch(Vn)},[t])"#;
-
-const ANCHOR_GLASS_CMD_UPDATE: &str = r#"id:"update.checkForUpdate",title:sTa,category:{value:xi(Ki),original:xi(Ki)},f1:!0,precondition:H3.isEqualTo("idle")})}async run(t){return t.get(w5).checkForUpdates(!0)}"#;
-const REPLACE_GLASS_CMD_UPDATE: &str = r#"id:"update.checkForUpdate",title:sTa,category:{value:xi(Ki),original:xi(Ki)},f1:!0,precondition:H3.isEqualTo("idle")})}async run(t){globalThis.__prismGateTriggerUpdateCheck?.(true);return t.get(w5).checkForUpdates(!0)}"#;
-
-const ANCHOR_GLASS_NATIVE_ABOUT: &str = "async showNativeAboutMessageBox(t,e){const{response:n}=await this.nativeHostService.showMessageBox({type:\"info\",message:t.productName,detail:`\n${e}`,buttons:[E(13058,null),E(13059,null)],targetWindowId:No().vscodeWindowId});n===0&&await this.clipboardService.writeText(t.copyText)}";
-const REPLACE_GLASS_NATIVE_ABOUT: &str = "async showNativeAboutMessageBox(t,e){const __pgDetail=globalThis.__prismGateFormatAboutCopy?globalThis.__prismGateFormatAboutCopy(e):e;const __pgCopy=globalThis.__prismGateFormatAboutCopy?globalThis.__prismGateFormatAboutCopy(t.copyText):t.copyText;const{response:n}=await this.nativeHostService.showMessageBox({type:\"info\",message:t.productName,detail:`\n${__pgDetail}`,buttons:[E(13058,null),E(13059,null)],targetWindowId:No().vscodeWindowId});n===0&&await this.clipboardService.writeText(__pgCopy)}";
-
-const ANCHOR_MOLTEN_CSP: &str =
-    "connect-src 'self' ws: blob: cursor-rpc-devtools: https://browser-intake-us5-datadoghq.com;";
-const REPLACE_MOLTEN_CSP: &str = "connect-src 'self' ws: blob: cursor-rpc-devtools: http://127.0.0.1:* http://localhost:* https://browser-intake-us5-datadoghq.com;";
-
-const ANCHOR_MOLTEN_SPLIT_AUTO: &str = r#"case`split`:{let e;t[0]!==n.auto.description||t[1]!==n.auto.footnote||t[2]!==n.auto.label||t[3]!==n.auto.percent?(e=(0,$.jsx)(Il,{description:n.auto.description,footnote:n.auto.footnote,percentage:n.auto.percent,title:n.auto.label})"#;
-const REPLACE_MOLTEN_SPLIT_AUTO: &str = r#"case`split`:{let e;t[0]!==n.auto.description||t[1]!==n.auto.footnote||t[2]!==n.auto.label||t[3]!==n.auto.percent?(e=(0,$.jsx)(Il,{description:n.auto.description,footnote:null,percentage:n.auto.percent,title:n.auto.label})"#;
-
-const ANCHOR_MOLTEN_SPLIT_NAMED: &str = r#"r=(0,$.jsx)(Il,{description:n.named.description,footnote:n.named.footnote,muted:!0,percentage:n.named.percent,title:n.named.label})"#;
-const REPLACE_MOLTEN_SPLIT_NAMED: &str = r#"r=(0,$.jsx)(Il,{description:n.named.description,footnote:null,muted:!0,percentage:n.named.percent,title:n.named.label})"#;
-
-const ANCHOR_MOLTEN_CURSOR_ONLY: &str = r#"case`cursorModelsOnly`:{let e;return t[13]!==n.auto.description||t[14]!==n.auto.footnote||t[15]!==n.auto.label||t[16]!==n.auto.percent?(e=(0,$.jsx)(Il,{description:n.auto.description,footnote:n.auto.footnote,percentage:n.auto.percent,title:n.auto.label})"#;
-const REPLACE_MOLTEN_CURSOR_ONLY: &str = r#"case`cursorModelsOnly`:{let e;return t[13]!==n.auto.description||t[14]!==n.auto.footnote||t[15]!==n.auto.label||t[16]!==n.auto.percent?(e=(0,$.jsx)(Il,{description:n.auto.description,footnote:null,percentage:n.auto.percent,title:n.auto.label})"#;
-
-const ANCHOR_MOLTEN_GROUP: &str = r#"g=(0,$.jsx)(l.Body,{background:`elevated`,children:(0,$.jsx)(Y.Group,{accessibleLabel:d,children:h})})"#;
-const REPLACE_MOLTEN_GROUP: &str = r#"g=(0,$.jsx)(l.Body,{background:`elevated`,children:(0,$.jsxs)(Y.Group,{accessibleLabel:d,children:[h,(0,$.jsx)(globalThis.__prismGateMoltenQuotaBars,{Il})]})})"#;
-
-const ANCHOR_MOLTEN_PU_CHART: &str = r#"(0,L.jsx)(`div`,{...W,children:(0,L.jsx)(a,{components:{0:(0,L.jsx)(K,{url:`${i}/dashboard/analytics`})},id:`View more advanced analytics in the <0>web dashboard</0>.`})})"#;
-const REPLACE_MOLTEN_PU_CHART: &str =
-    r#"(0,L.jsx)(globalThis.__prismGateMoltenPersonalUsage,{Link:K,wrapperProps:W})"#;
-
-const ANCHOR_MOLTEN_ABOUT_COPY: &str =
-    r#"v=()=>{i.moltenShell.writeClipboardText({text:r.copyText}),s()}"#;
-const REPLACE_MOLTEN_ABOUT_COPY: &str = r#"v=()=>{i.moltenShell.writeClipboardText({text:globalThis.__prismGateFormatAboutCopy?globalThis.__prismGateFormatAboutCopy(r.copyText):r.copyText}),s()}"#;
-
-const ANCHOR_MOLTEN_ABOUT_BODY: &str = r#"U=(0,P.jsxs)(`div`,{...I,children:[L,V,H]})"#;
-const REPLACE_MOLTEN_ABOUT_BODY: &str = r#"U=(0,P.jsxs)(`div`,{...I,children:[L,V,H,(0,P.jsx)(globalThis.__prismGateMoltenAboutCard,{main:i,rootRef:f})]})"#;
-
-const ANCHOR_MOLTEN_ABOUT_PRELOAD: &str =
-    r#"let n=await t.moltenAbout.describeAbout(),r=await t.moltenAbout.armAboutOpen();"#;
-const REPLACE_MOLTEN_ABOUT_PRELOAD: &str = r#"let n=await t.moltenAbout.describeAbout();await globalThis.__prismGatePreloadAbout?.();let r=await t.moltenAbout.armAboutOpen();"#;
-
-const ANCHOR_MOLTEN_ABOUT_UPDATE: &str = r#"case`check`:n.runUpdateAction();return;"#;
-const REPLACE_MOLTEN_ABOUT_UPDATE: &str =
-    r#"case`check`:globalThis.__prismGateMoltenUpdateCheck?.(false);n.runUpdateAction();return;"#;
-
-const ANCHOR_MOLTEN_GLOBAL_UPDATE: &str =
-    r#"function M$t(){window.moltenUpdate.runUpdateAction()}"#;
-const REPLACE_MOLTEN_GLOBAL_UPDATE: &str = r#"function M$t(){globalThis.__prismGateMoltenUpdateCheck?.(true);window.moltenUpdate.runUpdateAction()}"#;
+fn patch_io_lock() -> &'static Mutex<()> {
+    PATCH_IO_LOCK.get_or_init(|| Mutex::new(()))
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct PatchManifest {
+    #[serde(default)]
     files: Vec<String>,
+    #[serde(default)]
+    product_version: Option<String>,
+    #[serde(default)]
+    product_commit: Option<String>,
+    #[serde(default)]
+    patch_marker: Option<String>,
+    #[serde(default)]
+    patched_workbench_checksum: Option<String>,
+    #[serde(default)]
+    api_base: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ProductMeta {
+    version: Option<String>,
+    commit: Option<String>,
+    workbench_checksum: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,7 +64,168 @@ pub struct UiPatchOutcome {
     pub applied_hooks: usize,
 }
 
+#[derive(Clone, Debug, Default)]
+struct PatchReport {
+    matched: Vec<&'static str>,
+    missed: Vec<&'static str>,
+}
+
+impl PatchReport {
+    fn record(&mut self, name: &'static str, ok: bool) {
+        if ok {
+            self.matched.push(name);
+        } else {
+            self.missed.push(name);
+        }
+    }
+
+    fn matched_count(&self) -> usize {
+        self.matched.len()
+    }
+}
+
+struct WorkbenchRegexes {
+    split: Regex,
+    cursor_only_bar: Regex,
+    group: Regex,
+    footer: Regex,
+    about_card: Regex,
+    about_copy: Regex,
+    about_update: Regex,
+    cmd_update: Regex,
+    native_about: Regex,
+}
+
+struct MoltenRegexes {
+    csp: Regex,
+    react_call: Regex,
+    jsx_call: Regex,
+    sv_split_auto: Regex,
+    sv_split_named: Regex,
+    sv_cursor_only: Regex,
+    sv_group: Regex,
+    pu_chart: Regex,
+    about_copy: Regex,
+    about_ref: Regex,
+    about_date: Regex,
+    about_body: Regex,
+    about_preload: Regex,
+    about_update: Regex,
+    global_update: Regex,
+}
+
+fn workbench_regexes() -> &'static WorkbenchRegexes {
+    static RE: OnceLock<WorkbenchRegexes> = OnceLock::new();
+    RE.get_or_init(|| {
+        const ID: &str = r"[A-Za-z_$][A-Za-z0-9_$]*";
+        WorkbenchRegexes {
+            split: Regex::new(&format!(
+                r#"(?P<lhs>{ID})=(?P<cond>{ID})&&(?P<mode>{ID})==="split"\?(?P<jsxs>{ID})\((?P<frag>{ID}),\{{children:\[(?P<jsx1>{ID})\((?P<bar1>{ID}),\{{description:(?P<d1>{ID}),footnote:(?P<f1>{ID}),percentage:(?P<p1>{ID}),title:(?P<t1>{ID})\}}\),(?P<jsx2>{ID})\((?P<bar2>{ID}),\{{(?P<d2>description:{ID},)?footnote:(?P<f2>{ID}),muted:!0,percentage:(?P<p2>{ID}),title:(?P<t2>{ID})\}}\)\]\}}\):null"#
+            ))
+            .expect("valid split regex"),
+            cursor_only_bar: Regex::new(&format!(
+                r#"==="cursorModelsOnly"\?(?P<jsx>{ID})\((?P<bar>{ID}),\{{description:{ID},(?:footnote:{ID},)?percentage:{ID},title:{ID}\}}\):null"#
+            ))
+            .expect("valid cursor_only_bar regex"),
+            group: Regex::new(&format!(
+                r#"(?P<out>{ID})=(?P<jsxs>{ID})\((?P<ns>{ID})\.Group,\{{accessibleLabel:(?P<label>{ID}),variant:"tinted",children:\[(?P<children>{ID}(?:,{ID})*)\]\}}\)"#
+            ))
+            .expect("valid group regex"),
+            footer: Regex::new(&format!(
+                r#"{ID}\("div",\{{className:"(?P<div_cls>[^"]*)",children:\["View more advanced analytics in the"," ",(?P<jsx>{ID})\("a",\{{className:"(?P<a_cls>[^"]*)",href:(?P<href>{ID}),onClick:(?P<on_open>{ID})\((?P<href2>{ID})\),children:"web dashboard"\}}\),"\."\]\}}\)"#
+            ))
+            .expect("valid footer regex"),
+            about_card: Regex::new(&format!(
+                r#"(?P<head>(?P<info>{ID})\.date\?(?P<jsx>{ID})\({ID},\{{clipboardService:(?P<clip>{ID}),copyAriaLabel:[^}}]+?,copyValue:(?P<info2>{ID})\.date,title:(?P<info3>{ID})\.date,children:{ID}\({ID},\{{as:"p",color:"tertiary",size:"sm",children:{ID}\((?P<info4>{ID})\.date\)\}}\)\}}\):null)(?P<tail>\]\}}\))"#
+            ))
+            .expect("valid about_card regex"),
+            about_copy: Regex::new(&format!(
+                r#"(?P<pre>{ID}={ID}\(\(\)=>\{{(?P<clip>{ID})\.writeText\()(?P<copy>(?P<info>{ID})\.copyText)(?P<post>\),(?P<close>{ID})\(\)\}},\[(?P<clip2>{ID}),(?P<info2>{ID})\.copyText,(?P<close2>{ID})\]\))"#
+            ))
+            .expect("valid about_copy regex"),
+            about_update: Regex::new(&format!(
+                r#"(?P<pre>const {ID}={ID}\(\(\)=>\{{)(?P<body>(?P<cmd>{ID})\.executeCommand\("update\.checkForUpdate"\)\.catch\({ID}\)\}},\[(?P<cmd2>{ID})\]\))"#
+            ))
+            .expect("valid about_update regex"),
+            cmd_update: Regex::new(&format!(
+                r#"(?P<pre>id:"update\.checkForUpdate",title:.{{0,260}}?\}}\)\}}async run\((?P<arg>{ID})\)\{{)(?P<body>return (?P<arg2>{ID})\.get\({ID}\)\.checkForUpdates\(!0\)\}})"#
+            ))
+            .expect("valid cmd_update regex"),
+            native_about: Regex::new(&format!(
+                r#"(?s)async showNativeAboutMessageBox\((?P<info>{ID}),(?P<detail>{ID})\)\{{const\{{response:(?P<resp>{ID})\}}=await this\.nativeHostService\.showMessageBox\(\{{(?P<before_detail>type:"info",message:(?P<info2>{ID})\.productName,detail:`\r?\n\$\{{)(?P<detail2>{ID})(?P<mid>\}}`[^}}]+?\}}\);(?P<resp2>{ID})===0&&await this\.clipboardService\.writeText\()(?P<copy>(?P<info3>{ID})\.copyText)(?P<end>\)\}})"#
+            ))
+            .expect("valid native_about regex"),
+        }
+    })
+}
+
+fn molten_regexes() -> &'static MoltenRegexes {
+    static RE: OnceLock<MoltenRegexes> = OnceLock::new();
+    RE.get_or_init(|| {
+        const ID: &str = r"[A-Za-z_$][A-Za-z0-9_$]*";
+        const Q: &str = r#"[`"']"#;
+        MoltenRegexes {
+            csp: Regex::new(r#"connect-src\s+(?P<dirs>[^";]+);"#).expect("valid csp regex"),
+            react_call: Regex::new(&format!(
+                r#"\(0,(?P<mod>{ID})\.(?:useState|useEffect|useRef|useId|useMemo|useCallback|useContext|createContext|memo|forwardRef)\)"#
+            ))
+            .expect("valid react_call regex"),
+            jsx_call: Regex::new(&format!(r#"\(0,(?P<mod>{ID})\.(?:jsx|jsxs)\)"#))
+                .expect("valid jsx_call regex"),
+            sv_split_auto: Regex::new(&format!(
+                r#"(?P<pre>case{Q}split{Q}:.{{0,260}}?\(0,(?P<jsx>{ID})\.jsx\)\((?P<bar>{ID}),\{{description:(?P<n>{ID})\.auto\.description,)footnote:(?P<n2>{ID})\.auto\.footnote(?P<post>,percentage:(?P<n3>{ID})\.auto\.percent,title:(?P<n4>{ID})\.auto\.label\}}\))"#
+            ))
+            .expect("valid sv_split_auto regex"),
+            sv_split_named: Regex::new(&format!(
+                r#"(?P<pre>\(0,{ID}\.jsx\)\({ID},\{{description:(?P<n>{ID})\.named\.description,)footnote:(?P<n2>{ID})\.named\.footnote(?P<post>,muted:!0,percentage:(?P<n3>{ID})\.named\.percent,title:(?P<n4>{ID})\.named\.label\}}\))"#
+            ))
+            .expect("valid sv_split_named regex"),
+            sv_cursor_only: Regex::new(&format!(
+                r#"(?P<pre>case{Q}cursorModelsOnly{Q}:.{{0,260}}?\(0,(?P<jsx>{ID})\.jsx\)\((?P<bar>{ID}),\{{description:(?P<n>{ID})\.auto\.description,)footnote:(?P<n2>{ID})\.auto\.footnote(?P<post>,percentage:(?P<n3>{ID})\.auto\.percent,title:(?P<n4>{ID})\.auto\.label\}}\))"#
+            ))
+            .expect("valid sv_cursor_only regex"),
+            sv_group: Regex::new(&format!(
+                r#"(?P<lhs>{ID})=\(0,(?P<jsx>{ID})\.jsx\)\((?P<body_ns>{ID})\.Body,\{{background:{Q}elevated{Q},children:\(0,(?P<jsx2>{ID})\.jsx\)\((?P<group_ns>{ID})\.Group,\{{accessibleLabel:(?P<label>{ID}),children:(?P<child>{ID})\}}\)\}}\)"#
+            ))
+            .expect("valid sv_group regex"),
+            pu_chart: Regex::new(&format!(
+                r#"\(0,(?P<jsx>{ID})\.jsx\)\({Q}div{Q},\{{\.\.\.(?P<props>{ID}),children:\(0,{ID}\.jsx\)\({ID},\{{components:\{{0:\(0,{ID}\.jsx\)\((?P<link>{ID}),\{{url:`\$\{{{ID}\}}/dashboard/analytics`\}}\)\}},id:{Q}View more advanced analytics in the <0>web dashboard</0>\.{Q}\}}\)\}}\)"#
+            ))
+            .expect("valid pu_chart regex"),
+            about_copy: Regex::new(&format!(
+                r#"(?P<pre>{ID}=\(\)=>\{{(?P<main>{ID})\.moltenShell\.writeClipboardText\(\{{text:)(?P<copy>{ID}\.copyText)(?P<post>\}}\),(?P<close>{ID})\(\)\}})"#
+            ))
+            .expect("valid about_copy regex"),
+            about_ref: Regex::new(&format!(
+                r#"ref:(?P<ref>{ID}),\.\.\.{ID},"aria-labelledby":{ID},"data-component":{Q}molten-about{Q}"#
+            ))
+            .expect("valid about_ref regex"),
+            about_date: Regex::new(&format!(r#"copyValue:{ID}\.date,main:{ID},children:"#))
+                .expect("valid about_date regex"),
+            about_body: Regex::new(&format!(
+                r#"(?P<lhs>{ID})=\(0,(?P<jsx>{ID})\.jsxs\)\({Q}div{Q},\{{\.\.\.(?P<props>{ID}),children:\[(?P<c1>{ID}),(?P<c2>{ID}),(?P<c3>{ID})\]\}}\)"#
+            ))
+            .expect("valid about_body regex"),
+            about_preload: Regex::new(&format!(
+                r#"let (?P<n>{ID})=await (?P<t>{ID})\.moltenAbout\.describeAbout\(\),(?P<r>{ID})=await (?P<t2>{ID})\.moltenAbout\.armAboutOpen\(\);"#
+            ))
+            .expect("valid about_preload regex"),
+            about_update: Regex::new(&format!(
+                r#"case{Q}check{Q}:(?P<upd>{ID})\.runUpdateAction\(\);return;"#
+            ))
+            .expect("valid about_update regex"),
+            global_update: Regex::new(&format!(
+                r#"(?P<pre>function {ID}\(\)\{{)(?P<body>window\.moltenUpdate\.runUpdateAction\(\)\}})"#
+            ))
+            .expect("valid global_update regex"),
+        }
+    })
+}
+
 pub fn ensure_applied(backend_addr: SocketAddr) -> Result<Option<UiPatchOutcome>> {
+    let _guard = patch_io_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let Some(app_dir) = detect_cursor_app_dir() else {
         tracing::debug!("Cursor installation directory not found; skipping UI patch");
         return Ok(None);
@@ -136,7 +234,28 @@ pub fn ensure_applied(backend_addr: SocketAddr) -> Result<Option<UiPatchOutcome>
     apply_to_app_dir(&app_dir, &api_base).map(Some)
 }
 
+pub fn ensure_applied_if_needed(backend_addr: SocketAddr) -> Result<Option<UiPatchOutcome>> {
+    let _guard = patch_io_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let Some(app_dir) = detect_cursor_app_dir() else {
+        return Ok(None);
+    };
+    let api_base = format!("http://{backend_addr}/__byok-api__");
+    if !needs_reapply(&app_dir, &api_base)? {
+        return Ok(None);
+    }
+    tracing::info!(
+        app_dir = %app_dir.display(),
+        "detected Grok Build update or unpatched surface; re-applying PrismGate UI patch"
+    );
+    apply_to_app_dir(&app_dir, &api_base).map(Some)
+}
+
 pub fn restore_if_patched() -> Result<bool> {
+    let _guard = patch_io_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let Some(app_dir) = detect_cursor_app_dir() else {
         return Ok(false);
     };
@@ -174,14 +293,118 @@ fn backup_file_path(root: &Path, rel_path: &str) -> PathBuf {
 }
 
 fn has_any_marker(text: &str) -> bool {
-    text.contains(PATCH_MARKER) || text.contains(LEGACY_PATCH_MARKER)
+    text.contains(PATCH_MARKER)
+        || LEGACY_PATCH_MARKERS
+            .iter()
+            .any(|marker| text.contains(marker))
+}
+
+fn file_tail_contains(path: &Path, needle: &str) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    let start = meta.len().saturating_sub(TAIL_SCAN_BYTES);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    String::from_utf8_lossy(&buf).contains(needle)
+}
+
+fn extract_product_meta(product_json: &str) -> ProductMeta {
+    let Ok(root) = serde_json::from_str::<Value>(product_json) else {
+        return ProductMeta::default();
+    };
+    ProductMeta {
+        version: root
+            .get("version")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        commit: root
+            .get("commit")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        workbench_checksum: root
+            .get("checksums")
+            .and_then(|value| value.get(CHECKSUM_KEY))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    }
+}
+
+fn needs_reapply(app_dir: &Path, api_base: &str) -> Result<bool> {
+    let backup_root = app_backup_root(app_dir)?;
+    needs_reapply_with_backup(app_dir, &backup_root, api_base)
+}
+
+fn needs_reapply_with_backup(app_dir: &Path, backup_root: &Path, api_base: &str) -> Result<bool> {
+    let workbench_path = app_dir.join(WORKBENCH_REL_PATH);
+    let product_path = app_dir.join(PRODUCT_JSON_NAME);
+    if !workbench_path.is_file() || !product_path.is_file() {
+        return Ok(false);
+    }
+    let manifest = read_manifest(backup_root);
+    if manifest.patch_marker.as_deref() != Some(PATCH_MARKER)
+        || manifest.api_base.as_deref() != Some(api_base)
+    {
+        return Ok(true);
+    }
+
+    let product_raw = fs::read_to_string(&product_path)?;
+    let meta = extract_product_meta(&product_raw);
+    if meta.version != manifest.product_version
+        || meta.commit != manifest.product_commit
+        || meta.workbench_checksum != manifest.patched_workbench_checksum
+    {
+        return Ok(true);
+    }
+
+    if !file_tail_contains(&workbench_path, PATCH_MARKER) {
+        return Ok(true);
+    }
+
+    let glass_path = app_dir.join(GLASS_WORKBENCH_REL_PATH);
+    if glass_path.is_file() && !file_tail_contains(&glass_path, PATCH_MARKER) {
+        return Ok(true);
+    }
+
+    let tracked: BTreeSet<&str> = manifest.files.iter().map(String::as_str).collect();
+    for html_rel in [MOLTEN_INDEX_HTML_REL, MOLTEN_POPOUT_HTML_REL] {
+        let html_path = app_dir.join(html_rel);
+        if html_path.is_file() && !file_tail_contains(&html_path, PATCH_MARKER) {
+            return Ok(true);
+        }
+    }
+
+    for prefix in [
+        "settings-view-",
+        "personal-usage-",
+        "about-window-",
+        "startup-shared-",
+    ] {
+        if let Some(rel) = find_molten_asset(app_dir, prefix, None) {
+            if !tracked.contains(rel.as_str())
+                || !file_tail_contains(&app_dir.join(&rel), PATCH_MARKER)
+            {
+                return Ok(true);
+            }
+        }
+    }
+
+    Ok(false)
 }
 
 fn read_pristine_and_ensure_backup(
     app_dir: &Path,
     backup_root: &Path,
     rel_path: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, bool)>> {
     let target_path = app_dir.join(rel_path);
     if !target_path.is_file() {
         return Ok(None);
@@ -190,7 +413,7 @@ fn read_pristine_and_ensure_backup(
     let current = fs::read_to_string(&target_path)?;
     if has_any_marker(&current) {
         if backup_path.is_file() {
-            return Ok(Some(fs::read_to_string(&backup_path)?));
+            return Ok(Some((fs::read_to_string(&backup_path)?, false)));
         }
         return Err(Error::Config(format!(
             "patched file {rel_path} detected without original backup"
@@ -200,7 +423,7 @@ fn read_pristine_and_ensure_backup(
         fs::create_dir_all(parent)?;
     }
     fs::write(&backup_path, current.as_bytes())?;
-    Ok(Some(current))
+    Ok(Some((current, true)))
 }
 
 fn write_if_changed(path: &Path, content: &str) -> Result<()> {
@@ -210,21 +433,65 @@ fn write_if_changed(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-fn find_molten_asset(app_dir: &Path, prefix: &str) -> Option<String> {
+fn list_molten_js_assets(app_dir: &Path) -> Vec<String> {
     let dir = app_dir.join(MOLTEN_ASSETS_REL);
-    let entries = fs::read_dir(&dir).ok()?;
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
     let mut matches = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(prefix) && name.ends_with(".js") {
+        if name.ends_with(".js") {
             matches.push(format!("{MOLTEN_ASSETS_REL}/{name}"));
         }
     }
     matches.sort();
-    matches.into_iter().next()
+    matches
+}
+
+fn find_molten_asset(
+    app_dir: &Path,
+    prefix: &str,
+    content_fingerprint: Option<&str>,
+) -> Option<String> {
+    let assets = list_molten_js_assets(app_dir);
+    let prefix_path = format!("{MOLTEN_ASSETS_REL}/{prefix}");
+    if let Some(found) = assets.iter().find(|rel| rel.starts_with(&prefix_path)) {
+        return Some(found.clone());
+    }
+    let fingerprint = content_fingerprint?;
+    for rel in assets {
+        if let Ok(content) = fs::read_to_string(app_dir.join(&rel)) {
+            if content.contains(fingerprint) {
+                return Some(rel);
+            }
+        }
+    }
+    None
+}
+
+fn log_patch_report(surface: &str, rel_path: &str, report: &PatchReport) {
+    if !report.missed.is_empty() {
+        tracing::warn!(
+            surface,
+            file = rel_path,
+            matched = ?report.matched,
+            missed = ?report.missed,
+            "partial PrismGate UI patch match on Grok Build surface"
+        );
+    }
 }
 
 fn apply_to_app_dir(app_dir: &Path, api_base: &str) -> Result<UiPatchOutcome> {
+    let backup_root = app_backup_root(app_dir)?;
+    apply_to_app_dir_with_backup(app_dir, &backup_root, api_base)
+}
+
+fn apply_to_app_dir_with_backup(
+    app_dir: &Path,
+    backup_root: &Path,
+    api_base: &str,
+) -> Result<UiPatchOutcome> {
     let workbench_path = app_dir.join(WORKBENCH_REL_PATH);
     let product_path = app_dir.join(PRODUCT_JSON_NAME);
     if !workbench_path.is_file() || !product_path.is_file() {
@@ -234,52 +501,61 @@ fn apply_to_app_dir(app_dir: &Path, api_base: &str) -> Result<UiPatchOutcome> {
         )));
     }
 
-    let backup_root = app_backup_root(app_dir)?;
-    fs::create_dir_all(&backup_root)?;
+    fs::create_dir_all(backup_root)?;
 
-    let mut manifest_files: BTreeSet<String> =
-        read_manifest(&backup_root).files.into_iter().collect();
+    let previous_manifest = read_manifest(backup_root);
+    let mut manifest_files: BTreeSet<String> = BTreeSet::new();
     let mut total_hooks = 0_usize;
 
-    let Some(pristine_wb) =
-        read_pristine_and_ensure_backup(app_dir, &backup_root, WORKBENCH_REL_PATH)?
+    let disk_product_raw = fs::read_to_string(&product_path)?;
+    let disk_meta = extract_product_meta(&disk_product_raw);
+
+    let Some((pristine_wb, wb_refreshed)) =
+        read_pristine_and_ensure_backup(app_dir, backup_root, WORKBENCH_REL_PATH)?
     else {
         return Err(Error::Config("missing workbench.desktop.main.js".into()));
     };
-    let product_backup = backup_file_path(&backup_root, PRODUCT_JSON_NAME);
-    if !product_backup.is_file() {
-        fs::write(&product_backup, fs::read(&product_path)?)?;
+
+    let product_backup = backup_file_path(backup_root, PRODUCT_JSON_NAME);
+    let product_version_changed = disk_meta.version != previous_manifest.product_version
+        || disk_meta.commit != previous_manifest.product_commit;
+    if !product_backup.is_file() || wb_refreshed || product_version_changed {
+        fs::write(&product_backup, disk_product_raw.as_bytes())?;
     }
 
-    let (patched_wb, wb_hooks) = apply_ide_patch(&pristine_wb, api_base)?;
-    if wb_hooks == 0 {
+    let (patched_wb, wb_report) = apply_workbench_patch(&pristine_wb, api_base)?;
+    log_patch_report("ide", WORKBENCH_REL_PATH, &wb_report);
+    if wb_report.matched_count() == 0 {
         return Err(Error::Config(
             "no compatible Grok Build UI anchors matched; skipping UI patch".into(),
         ));
     }
     write_if_changed(&workbench_path, &patched_wb)?;
     manifest_files.insert(WORKBENCH_REL_PATH.to_owned());
-    total_hooks += wb_hooks;
+    total_hooks += wb_report.matched_count();
 
     let base_product_raw = fs::read_to_string(&product_backup)?;
-    let updated_product = update_product_checksum(&base_product_raw, patched_wb.as_bytes())?;
+    let base_meta = extract_product_meta(&base_product_raw);
+    let (updated_product, patched_checksum) =
+        update_product_checksum(&base_product_raw, patched_wb.as_bytes())?;
     write_if_changed(&product_path, &updated_product)?;
     manifest_files.insert(PRODUCT_JSON_NAME.to_owned());
 
-    if let Some(pristine_glass) =
-        read_pristine_and_ensure_backup(app_dir, &backup_root, GLASS_WORKBENCH_REL_PATH)?
+    if let Some((pristine_glass, _)) =
+        read_pristine_and_ensure_backup(app_dir, backup_root, GLASS_WORKBENCH_REL_PATH)?
     {
-        let (patched_glass, glass_hooks) = apply_glass_patch(&pristine_glass, api_base)?;
-        if glass_hooks > 0 {
+        let (patched_glass, glass_report) = apply_workbench_patch(&pristine_glass, api_base)?;
+        log_patch_report("glass", GLASS_WORKBENCH_REL_PATH, &glass_report);
+        if glass_report.matched_count() > 0 {
             write_if_changed(&app_dir.join(GLASS_WORKBENCH_REL_PATH), &patched_glass)?;
             manifest_files.insert(GLASS_WORKBENCH_REL_PATH.to_owned());
-            total_hooks += glass_hooks;
+            total_hooks += glass_report.matched_count();
         }
     }
 
     for html_rel in [MOLTEN_INDEX_HTML_REL, MOLTEN_POPOUT_HTML_REL] {
-        if let Some(pristine_html) =
-            read_pristine_and_ensure_backup(app_dir, &backup_root, html_rel)?
+        if let Some((pristine_html, _)) =
+            read_pristine_and_ensure_backup(app_dir, backup_root, html_rel)?
         {
             let (patched_html, hooks) = apply_molten_html_csp(&pristine_html);
             if hooks > 0 {
@@ -290,54 +566,82 @@ fn apply_to_app_dir(app_dir: &Path, api_base: &str) -> Result<UiPatchOutcome> {
         }
     }
 
-    if let Some(rel) = find_molten_asset(app_dir, "settings-view-") {
-        if let Some(pristine) = read_pristine_and_ensure_backup(app_dir, &backup_root, &rel)? {
-            let (patched, hooks) = apply_molten_settings_view_patch(&pristine, api_base);
-            if hooks > 0 {
+    if let Some(rel) = find_molten_asset(app_dir, "settings-view-", Some("Included in {planName}"))
+    {
+        if let Some((pristine, _)) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
+            let (patched, report) = apply_molten_settings_view_patch(&pristine, api_base);
+            log_patch_report("molten-settings", &rel, &report);
+            if report.matched_count() > 0 {
                 write_if_changed(&app_dir.join(&rel), &patched)?;
                 manifest_files.insert(rel);
-                total_hooks += hooks;
+                total_hooks += report.matched_count();
             }
         }
     }
 
-    if let Some(rel) = find_molten_asset(app_dir, "personal-usage-") {
-        if let Some(pristine) = read_pristine_and_ensure_backup(app_dir, &backup_root, &rel)? {
-            let (patched, hooks) = apply_molten_personal_usage_patch(&pristine, api_base);
-            if hooks > 0 {
+    if let Some(rel) = find_molten_asset(
+        app_dir,
+        "personal-usage-",
+        Some("View more advanced analytics in the <0>web dashboard</0>."),
+    ) {
+        if let Some((pristine, _)) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
+            let (patched, report) = apply_molten_personal_usage_patch(&pristine, api_base);
+            log_patch_report("molten-personal-usage", &rel, &report);
+            if report.matched_count() > 0 {
                 write_if_changed(&app_dir.join(&rel), &patched)?;
                 manifest_files.insert(rel);
-                total_hooks += hooks;
+                total_hooks += report.matched_count();
             }
         }
     }
 
-    if let Some(rel) = find_molten_asset(app_dir, "about-window-") {
-        if let Some(pristine) = read_pristine_and_ensure_backup(app_dir, &backup_root, &rel)? {
-            let (patched, hooks) = apply_molten_about_patch(&pristine, api_base);
-            if hooks > 0 {
+    if let Some(rel) = find_molten_asset(
+        app_dir,
+        "about-window-",
+        Some("moltenAbout.describeAbout()"),
+    ) {
+        if let Some((pristine, _)) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
+            let (patched, report) = apply_molten_about_patch(&pristine, api_base);
+            log_patch_report("molten-about", &rel, &report);
+            if report.matched_count() > 0 {
                 write_if_changed(&app_dir.join(&rel), &patched)?;
                 manifest_files.insert(rel);
-                total_hooks += hooks;
+                total_hooks += report.matched_count();
             }
         }
     }
 
-    if let Some(rel) = find_molten_asset(app_dir, "startup-shared-") {
-        if let Some(pristine) = read_pristine_and_ensure_backup(app_dir, &backup_root, &rel)? {
-            let (patched, hooks) = apply_molten_startup_shared_patch(&pristine, api_base);
-            if hooks > 0 {
+    if let Some(rel) = find_molten_asset(
+        app_dir,
+        "startup-shared-",
+        Some("window.moltenUpdate.runUpdateAction()"),
+    ) {
+        if let Some((pristine, _)) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
+            let (patched, report) = apply_molten_startup_shared_patch(&pristine, api_base);
+            log_patch_report("molten-startup", &rel, &report);
+            if report.matched_count() > 0 {
                 write_if_changed(&app_dir.join(&rel), &patched)?;
                 manifest_files.insert(rel);
-                total_hooks += hooks;
+                total_hooks += report.matched_count();
             }
+        }
+    }
+
+    for stale_rel in &previous_manifest.files {
+        if !manifest_files.contains(stale_rel) && !app_dir.join(stale_rel).is_file() {
+            let _ = fs::remove_file(backup_file_path(backup_root, stale_rel));
         }
     }
 
     write_manifest(
-        &backup_root,
+        backup_root,
         &PatchManifest {
             files: manifest_files.into_iter().collect(),
+            product_version: base_meta.version,
+            product_commit: base_meta.commit,
+            patch_marker: Some(PATCH_MARKER.to_owned()),
+            patched_workbench_checksum: Some(patched_checksum),
+            api_base: Some(api_base.to_owned()),
         },
     )?;
 
@@ -354,31 +658,42 @@ fn apply_to_app_dir(app_dir: &Path, api_base: &str) -> Result<UiPatchOutcome> {
 
 fn restore_app_dir(app_dir: &Path) -> Result<bool> {
     let backup_root = app_backup_root(app_dir)?;
+    restore_app_dir_with_backup(app_dir, &backup_root)
+}
+
+fn restore_app_dir_with_backup(app_dir: &Path, backup_root: &Path) -> Result<bool> {
     if !backup_root.is_dir() {
         return Ok(false);
     }
 
-    let mut targets: BTreeSet<String> = read_manifest(&backup_root).files.into_iter().collect();
+    let manifest = read_manifest(backup_root);
+    let mut targets: BTreeSet<String> = manifest.files.into_iter().collect();
     targets.insert(WORKBENCH_REL_PATH.to_owned());
-    targets.insert(PRODUCT_JSON_NAME.to_owned());
+    targets.remove(PRODUCT_JSON_NAME);
 
     let mut restored_any = false;
+    let mut workbench_restored = false;
     for rel_path in targets {
-        let backup_path = backup_file_path(&backup_root, &rel_path);
+        let backup_path = backup_file_path(backup_root, &rel_path);
         let target_path = app_dir.join(&rel_path);
         if !backup_path.is_file() || !target_path.is_file() {
-            continue;
-        }
-        if rel_path == PRODUCT_JSON_NAME {
-            if restored_any {
-                fs::copy(&backup_path, &target_path)?;
-            }
             continue;
         }
         let current = fs::read_to_string(&target_path).unwrap_or_default();
         if has_any_marker(&current) {
             fs::copy(&backup_path, &target_path)?;
             restored_any = true;
+            if rel_path == WORKBENCH_REL_PATH {
+                workbench_restored = true;
+            }
+        }
+    }
+
+    if workbench_restored {
+        let product_backup = backup_file_path(backup_root, PRODUCT_JSON_NAME);
+        let product_target = app_dir.join(PRODUCT_JSON_NAME);
+        if product_backup.is_file() && product_target.is_file() {
+            fs::copy(&product_backup, &product_target)?;
         }
     }
 
@@ -405,141 +720,510 @@ fn write_manifest(backup_root: &Path, manifest: &PatchManifest) -> Result<()> {
     write_if_changed(&path, &content)
 }
 
-fn apply_replacements(source: &str, pairs: &[(&str, &str)]) -> (String, usize) {
-    let mut patched = source.to_owned();
-    let mut hooks = 0_usize;
-    for &(anchor, replacement) in pairs {
-        if patched.matches(anchor).count() == 1 {
-            patched = patched.replacen(anchor, replacement, 1);
-            hooks += 1;
+fn replace_unique_in_range<F>(
+    source: &mut String,
+    range: Range<usize>,
+    regex: &Regex,
+    mut build: F,
+) -> Option<usize>
+where
+    F: FnMut(&Captures<'_>) -> Option<String>,
+{
+    let start_offset = range.start;
+    let slice = source.get(range)?;
+    let mut matched: Option<(usize, usize, String)> = None;
+    let mut count = 0_usize;
+    for caps in regex.captures_iter(slice) {
+        if let Some(replacement) = build(&caps) {
+            let full = caps.get(0)?;
+            count += 1;
+            if count > 1 {
+                return None;
+            }
+            matched = Some((
+                start_offset + full.start(),
+                start_offset + full.end(),
+                replacement,
+            ));
         }
     }
-    (patched, hooks)
+    let (start, end, replacement) = matched?;
+    let new_end = start + replacement.len();
+    source.replace_range(start..end, &replacement);
+    Some(new_end)
 }
 
-fn apply_ide_patch(source: &str, api_base: &str) -> Result<(String, usize)> {
-    let (mut patched, hooks) = apply_replacements(
-        source,
-        &[
-            (ANCHOR_FDD_SPLIT, REPLACE_FDD_SPLIT),
-            (ANCHOR_FDD_GROUP, REPLACE_FDD_GROUP),
-            (ANCHOR_Y5F_FOOTER, REPLACE_Y5F_FOOTER),
-            (ANCHOR_RJF_TAIL, REPLACE_RJF_TAIL),
-            (ANCHOR_AJF_COPY, REPLACE_AJF_COPY),
-            (ANCHOR_IJF_UPDATE, REPLACE_IJF_UPDATE),
-            (ANCHOR_IDE_CMD_UPDATE, REPLACE_IDE_CMD_UPDATE),
-            (ANCHOR_IDE_NATIVE_ABOUT, REPLACE_IDE_NATIVE_ABOUT),
-        ],
-    );
-    if hooks > 0 {
+fn replace_unique<F>(source: &mut String, regex: &Regex, build: F) -> Option<usize>
+where
+    F: FnMut(&Captures<'_>) -> Option<String>,
+{
+    let len = source.len();
+    replace_unique_in_range(source, 0..len, regex, build)
+}
+
+fn most_frequent_capture(source: &str, regex: &Regex, group: &str) -> Option<String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for caps in regex.captures_iter(source) {
+        if let Some(val) = caps.name(group) {
+            *counts.entry(val.as_str().to_owned()).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(name, _)| name)
+}
+
+fn extract_molten_react_bindings(source: &str) -> Option<(String, String)> {
+    let re = molten_regexes();
+    let react_mod = most_frequent_capture(source, &re.react_call, "mod")?;
+    let jsx_mod = most_frequent_capture(source, &re.jsx_call, "mod")?;
+    Some((react_mod, jsx_mod))
+}
+
+fn apply_workbench_patch(source: &str, api_base: &str) -> Result<(String, PatchReport)> {
+    let re = workbench_regexes();
+    let mut patched = source.to_owned();
+    let mut report = PatchReport::default();
+
+    let mut split_var: Option<String> = None;
+    let mut bar_info: Option<(String, String)> = None;
+    let split_end = replace_unique(&mut patched, &re.split, |caps| {
+        let bar1 = caps.name("bar1")?.as_str();
+        let bar2 = caps.name("bar2")?.as_str();
+        if bar1 != bar2 {
+            return None;
+        }
+        let lhs = caps.name("lhs")?.as_str();
+        let cond = caps.name("cond")?.as_str();
+        let mode = caps.name("mode")?.as_str();
+        let jsxs = caps.name("jsxs")?.as_str();
+        let frag = caps.name("frag")?.as_str();
+        let jsx1 = caps.name("jsx1")?.as_str();
+        let d1 = caps.name("d1")?.as_str();
+        let p1 = caps.name("p1")?.as_str();
+        let t1 = caps.name("t1")?.as_str();
+        let jsx2 = caps.name("jsx2")?.as_str();
+        let d2 = caps.name("d2").map(|m| m.as_str()).unwrap_or("");
+        let p2 = caps.name("p2")?.as_str();
+        let t2 = caps.name("t2")?.as_str();
+        split_var = Some(lhs.to_owned());
+        bar_info = Some((jsx1.to_owned(), bar1.to_owned()));
+        Some(format!(
+            r#"{lhs}={cond}&&{mode}==="split"?{jsxs}({frag},{{children:[{jsx1}({bar1},{{description:{d1},footnote:void 0,percentage:{p1},title:{t1}}}),{jsx2}({bar2},{{{d2}footnote:void 0,muted:!0,percentage:{p2},title:{t2}}})]}}):null"#
+        ))
+    });
+    report.record("quota_split", split_end.is_some());
+
+    let group_window = if let Some(end) = split_end {
+        Some(end..(end + 12_000).min(patched.len()))
+    } else if let Some(pos) = patched.find("Included in ${") {
+        let win_end = (pos + 12_000).min(patched.len());
+        if bar_info.is_none() {
+            if let Some(caps) = re.cursor_only_bar.captures(&patched[pos..win_end]) {
+                if let (Some(jsx), Some(bar)) = (caps.name("jsx"), caps.name("bar")) {
+                    bar_info = Some((jsx.as_str().to_owned(), bar.as_str().to_owned()));
+                }
+            }
+        }
+        Some(pos..win_end)
+    } else {
+        None
+    };
+
+    let group_ok = if let (Some(window), Some((jsx_fn, bar_comp))) = (group_window, bar_info) {
+        let expected_split = split_var.as_deref();
+        replace_unique_in_range(&mut patched, window, &re.group, |caps| {
+            let children = caps.name("children")?.as_str();
+            if let Some(var) = expected_split {
+                if !children.split(',').any(|item| item == var) {
+                    return None;
+                }
+            }
+            let out = caps.name("out")?.as_str();
+            let jsxs = caps.name("jsxs")?.as_str();
+            let ns = caps.name("ns")?.as_str();
+            let label = caps.name("label")?.as_str();
+            Some(format!(
+                r#"{out}={jsxs}({ns}.Group,{{accessibleLabel:{label},variant:"tinted",children:[{children},{jsx_fn}(globalThis.__prismGateQuotaBars,{{xds:{bar_comp}}})]}})"#
+            ))
+        })
+        .is_some()
+    } else {
+        false
+    };
+    report.record("quota_group", group_ok);
+
+    let footer_ok = replace_unique(&mut patched, &re.footer, |caps| {
+        if caps.name("href")?.as_str() != caps.name("href2")?.as_str() {
+            return None;
+        }
+        let jsx = caps.name("jsx")?.as_str();
+        let on_open = caps.name("on_open")?.as_str();
+        let div_cls = serde_json::to_string(caps.name("div_cls")?.as_str()).ok()?;
+        let a_cls = serde_json::to_string(caps.name("a_cls")?.as_str()).ok()?;
+        Some(format!(
+            r#"{jsx}(globalThis.__prismGatePersonalUsage,{{onOpenUrl:{on_open},footerClass:{div_cls},linkClass:{a_cls}}})"#
+        ))
+    })
+    .is_some();
+    report.record("personal_usage_footer", footer_ok);
+
+    let about_card_ok = replace_unique(&mut patched, &re.about_card, |caps| {
+        let info = caps.name("info")?.as_str();
+        if caps.name("info2")?.as_str() != info
+            || caps.name("info3")?.as_str() != info
+            || caps.name("info4")?.as_str() != info
+        {
+            return None;
+        }
+        let head = caps.name("head")?.as_str();
+        let jsx = caps.name("jsx")?.as_str();
+        let clip = caps.name("clip")?.as_str();
+        let tail = caps.name("tail")?.as_str();
+        Some(format!(
+            r#"{head},{jsx}(globalThis.__prismGateAboutCard,{{clipboardService:{clip}}}){tail}"#
+        ))
+    })
+    .is_some();
+    report.record("about_card", about_card_ok);
+
+    let about_copy_ok = replace_unique(&mut patched, &re.about_copy, |caps| {
+        if caps.name("clip")?.as_str() != caps.name("clip2")?.as_str()
+            || caps.name("info")?.as_str() != caps.name("info2")?.as_str()
+            || caps.name("close")?.as_str() != caps.name("close2")?.as_str()
+        {
+            return None;
+        }
+        let pre = caps.name("pre")?.as_str();
+        let copy = caps.name("copy")?.as_str();
+        let post = caps.name("post")?.as_str();
+        Some(format!(
+            r#"{pre}globalThis.__prismGateFormatAboutCopy({copy}){post}"#
+        ))
+    })
+    .is_some();
+    report.record("about_copy", about_copy_ok);
+
+    let about_update_ok = replace_unique(&mut patched, &re.about_update, |caps| {
+        if caps.name("cmd")?.as_str() != caps.name("cmd2")?.as_str() {
+            return None;
+        }
+        let pre = caps.name("pre")?.as_str();
+        let body = caps.name("body")?.as_str();
+        Some(format!(
+            r#"{pre}globalThis.__prismGateTriggerUpdateCheck(false);{body}"#
+        ))
+    })
+    .is_some();
+    report.record("about_update", about_update_ok);
+
+    let cmd_update_ok = replace_unique(&mut patched, &re.cmd_update, |caps| {
+        if caps.name("arg")?.as_str() != caps.name("arg2")?.as_str() {
+            return None;
+        }
+        let pre = caps.name("pre")?.as_str();
+        let body = caps.name("body")?.as_str();
+        Some(format!(
+            r#"{pre}globalThis.__prismGateTriggerUpdateCheck?.(true);{body}"#
+        ))
+    })
+    .is_some();
+    report.record("cmd_update", cmd_update_ok);
+
+    let native_about_ok = replace_unique(&mut patched, &re.native_about, |caps| {
+        let info = caps.name("info")?.as_str();
+        let detail = caps.name("detail")?.as_str();
+        let resp = caps.name("resp")?.as_str();
+        if caps.name("info2")?.as_str() != info
+            || caps.name("info3")?.as_str() != info
+            || caps.name("detail2")?.as_str() != detail
+            || caps.name("resp2")?.as_str() != resp
+        {
+            return None;
+        }
+        let before_detail = caps.name("before_detail")?.as_str();
+        let mid = caps.name("mid")?.as_str();
+        let copy = caps.name("copy")?.as_str();
+        let end = caps.name("end")?.as_str();
+        Some(format!(
+            r#"async showNativeAboutMessageBox({info},{detail}){{const __pgDetail=globalThis.__prismGateFormatAboutCopy?globalThis.__prismGateFormatAboutCopy({detail}):{detail};const __pgCopy=globalThis.__prismGateFormatAboutCopy?globalThis.__prismGateFormatAboutCopy({copy}):{copy};const{{response:{resp}}}=await this.nativeHostService.showMessageBox({{{before_detail}__pgDetail{mid}__pgCopy{end}"#
+        ))
+    })
+    .is_some();
+    report.record("native_about", native_about_ok);
+
+    if report.matched_count() > 0 {
         patched.push('\n');
         patched.push_str(&build_workbench_runtime_snippet(api_base));
     }
-    Ok((patched, hooks))
-}
-
-fn apply_glass_patch(source: &str, api_base: &str) -> Result<(String, usize)> {
-    let (mut patched, hooks) = apply_replacements(
-        source,
-        &[
-            (ANCHOR_GLASS_SPLIT, REPLACE_GLASS_SPLIT),
-            (ANCHOR_GLASS_GROUP, REPLACE_GLASS_GROUP),
-            (ANCHOR_GLASS_FOOTER, REPLACE_GLASS_FOOTER),
-            (ANCHOR_GLASS_ABOUT_TAIL, REPLACE_GLASS_ABOUT_TAIL),
-            (ANCHOR_GLASS_ABOUT_COPY, REPLACE_GLASS_ABOUT_COPY),
-            (ANCHOR_GLASS_ABOUT_UPDATE, REPLACE_GLASS_ABOUT_UPDATE),
-            (ANCHOR_GLASS_CMD_UPDATE, REPLACE_GLASS_CMD_UPDATE),
-            (ANCHOR_GLASS_NATIVE_ABOUT, REPLACE_GLASS_NATIVE_ABOUT),
-        ],
-    );
-    if hooks > 0 {
-        patched.push('\n');
-        patched.push_str(&build_workbench_runtime_snippet(api_base));
-    }
-    Ok((patched, hooks))
+    Ok((patched, report))
 }
 
 fn apply_molten_html_csp(source: &str) -> (String, usize) {
-    let (mut patched, hooks) =
-        apply_replacements(source, &[(ANCHOR_MOLTEN_CSP, REPLACE_MOLTEN_CSP)]);
-    if hooks > 0 {
+    let re = molten_regexes();
+    let mut patched = source.to_owned();
+    let ok = replace_unique(&mut patched, &re.csp, |caps| {
+        let dirs = caps.name("dirs")?.as_str();
+        if dirs.contains("http://127.0.0.1:*") && dirs.contains("http://localhost:*") {
+            return Some(caps.get(0)?.as_str().to_owned());
+        }
+        Some(format!(
+            "connect-src {dirs} http://127.0.0.1:* http://localhost:*;"
+        ))
+    })
+    .is_some();
+    if ok {
         patched.push_str(&format!("\n<!-- {PATCH_MARKER} -->\n"));
+        (patched, 1)
+    } else {
+        (patched, 0)
     }
-    (patched, hooks)
 }
 
-fn apply_molten_settings_view_patch(source: &str, api_base: &str) -> (String, usize) {
-    let (mut patched, hooks) = apply_replacements(
-        source,
-        &[
-            (ANCHOR_MOLTEN_SPLIT_AUTO, REPLACE_MOLTEN_SPLIT_AUTO),
-            (ANCHOR_MOLTEN_SPLIT_NAMED, REPLACE_MOLTEN_SPLIT_NAMED),
-            (ANCHOR_MOLTEN_CURSOR_ONLY, REPLACE_MOLTEN_CURSOR_ONLY),
-            (ANCHOR_MOLTEN_GROUP, REPLACE_MOLTEN_GROUP),
-        ],
-    );
-    if hooks > 0 {
+fn apply_molten_settings_view_patch(source: &str, api_base: &str) -> (String, PatchReport) {
+    let re = molten_regexes();
+    let mut patched = source.to_owned();
+    let mut report = PatchReport::default();
+
+    let Some((react_mod, jsx_mod)) = extract_molten_react_bindings(source) else {
+        report.record("molten_react_bindings", false);
+        return (patched, report);
+    };
+
+    let mut bar_comp: Option<String> = None;
+
+    let split_auto_ok = replace_unique(&mut patched, &re.sv_split_auto, |caps| {
+        let n = caps.name("n")?.as_str();
+        if caps.name("n2")?.as_str() != n
+            || caps.name("n3")?.as_str() != n
+            || caps.name("n4")?.as_str() != n
+        {
+            return None;
+        }
+        bar_comp = Some(caps.name("bar")?.as_str().to_owned());
+        let pre = caps.name("pre")?.as_str();
+        let post = caps.name("post")?.as_str();
+        Some(format!("{pre}footnote:null{post}"))
+    })
+    .is_some();
+    report.record("molten_split_auto", split_auto_ok);
+
+    let split_named_ok = replace_unique(&mut patched, &re.sv_split_named, |caps| {
+        let n = caps.name("n")?.as_str();
+        if caps.name("n2")?.as_str() != n
+            || caps.name("n3")?.as_str() != n
+            || caps.name("n4")?.as_str() != n
+        {
+            return None;
+        }
+        let pre = caps.name("pre")?.as_str();
+        let post = caps.name("post")?.as_str();
+        Some(format!("{pre}footnote:null{post}"))
+    })
+    .is_some();
+    report.record("molten_split_named", split_named_ok);
+
+    let cursor_only_ok = replace_unique(&mut patched, &re.sv_cursor_only, |caps| {
+        let n = caps.name("n")?.as_str();
+        if caps.name("n2")?.as_str() != n
+            || caps.name("n3")?.as_str() != n
+            || caps.name("n4")?.as_str() != n
+        {
+            return None;
+        }
+        if bar_comp.is_none() {
+            bar_comp = Some(caps.name("bar")?.as_str().to_owned());
+        }
+        let pre = caps.name("pre")?.as_str();
+        let post = caps.name("post")?.as_str();
+        Some(format!("{pre}footnote:null{post}"))
+    })
+    .is_some();
+    report.record("molten_cursor_only", cursor_only_ok);
+
+    let group_anchor = patched
+        .find("Included in {planName}")
+        .or_else(|| patched.find("Included Usage"));
+    let group_ok = if let (Some(anchor), Some(bar)) = (group_anchor, bar_comp.as_deref()) {
+        let end = (anchor + 3_500).min(patched.len());
+        replace_unique_in_range(&mut patched, anchor..end, &re.sv_group, |caps| {
+            let jsx = caps.name("jsx")?.as_str();
+            if caps.name("jsx2")?.as_str() != jsx {
+                return None;
+            }
+            let lhs = caps.name("lhs")?.as_str();
+            let body_ns = caps.name("body_ns")?.as_str();
+            let group_ns = caps.name("group_ns")?.as_str();
+            let label = caps.name("label")?.as_str();
+            let child = caps.name("child")?.as_str();
+            Some(format!(
+                r#"{lhs}=(0,{jsx}.jsx)({body_ns}.Body,{{background:`elevated`,children:(0,{jsx}.jsxs)({group_ns}.Group,{{accessibleLabel:{label},children:[{child},(0,{jsx}.jsx)(globalThis.__prismGateMoltenQuotaBars,{{Bar:{bar}}})]}})}})"#
+            ))
+        })
+        .is_some()
+    } else {
+        false
+    };
+    report.record("molten_group", group_ok);
+
+    if report.matched_count() > 0 {
         patched.push('\n');
-        patched.push_str(&build_molten_quota_snippet(api_base));
+        patched.push_str(&build_molten_quota_snippet(api_base, &react_mod, &jsx_mod));
     }
-    (patched, hooks)
+    (patched, report)
 }
 
-fn apply_molten_personal_usage_patch(source: &str, api_base: &str) -> (String, usize) {
-    let (mut patched, hooks) =
-        apply_replacements(source, &[(ANCHOR_MOLTEN_PU_CHART, REPLACE_MOLTEN_PU_CHART)]);
-    if hooks > 0 {
+fn apply_molten_personal_usage_patch(source: &str, api_base: &str) -> (String, PatchReport) {
+    let re = molten_regexes();
+    let mut patched = source.to_owned();
+    let mut report = PatchReport::default();
+
+    let Some((react_mod, jsx_mod)) = extract_molten_react_bindings(source) else {
+        report.record("molten_react_bindings", false);
+        return (patched, report);
+    };
+
+    let chart_ok = replace_unique(&mut patched, &re.pu_chart, |caps| {
+        let jsx = caps.name("jsx")?.as_str();
+        let props = caps.name("props")?.as_str();
+        let link = caps.name("link")?.as_str();
+        Some(format!(
+            r#"(0,{jsx}.jsx)(globalThis.__prismGateMoltenPersonalUsage,{{Link:{link},wrapperProps:{props}}})"#
+        ))
+    })
+    .is_some();
+    report.record("molten_personal_usage_chart", chart_ok);
+
+    if report.matched_count() > 0 {
         patched.push('\n');
-        patched.push_str(&build_molten_personal_usage_snippet(api_base));
+        patched.push_str(&build_molten_personal_usage_snippet(
+            api_base, &react_mod, &jsx_mod,
+        ));
     }
-    (patched, hooks)
+    (patched, report)
 }
 
-fn apply_molten_about_patch(source: &str, api_base: &str) -> (String, usize) {
-    let (mut patched, hooks) = apply_replacements(
-        source,
-        &[
-            (ANCHOR_MOLTEN_ABOUT_COPY, REPLACE_MOLTEN_ABOUT_COPY),
-            (ANCHOR_MOLTEN_ABOUT_BODY, REPLACE_MOLTEN_ABOUT_BODY),
-            (ANCHOR_MOLTEN_ABOUT_PRELOAD, REPLACE_MOLTEN_ABOUT_PRELOAD),
-            (ANCHOR_MOLTEN_ABOUT_UPDATE, REPLACE_MOLTEN_ABOUT_UPDATE),
-        ],
-    );
-    if hooks > 0 {
+fn apply_molten_about_patch(source: &str, api_base: &str) -> (String, PatchReport) {
+    let re = molten_regexes();
+    let mut patched = source.to_owned();
+    let mut report = PatchReport::default();
+
+    let Some((react_mod, jsx_mod)) = extract_molten_react_bindings(source) else {
+        report.record("molten_react_bindings", false);
+        return (patched, report);
+    };
+
+    let mut main_var: Option<String> = None;
+    let copy_ok = replace_unique(&mut patched, &re.about_copy, |caps| {
+        let pre = caps.name("pre")?.as_str();
+        let main = caps.name("main")?.as_str();
+        let copy = caps.name("copy")?.as_str();
+        let post = caps.name("post")?.as_str();
+        main_var = Some(main.to_owned());
+        Some(format!(
+            r#"{pre}globalThis.__prismGateFormatAboutCopy?globalThis.__prismGateFormatAboutCopy({copy}):{copy}{post}"#
+        ))
+    })
+    .is_some();
+    report.record("molten_about_copy", copy_ok);
+
+    let root_ref = re
+        .about_ref
+        .captures(&patched)
+        .and_then(|caps| caps.name("ref").map(|m| m.as_str().to_owned()));
+    let date_end = re.about_date.find(&patched).map(|m| m.end());
+
+    let body_ok = if let (Some(main), Some(rref), Some(start)) =
+        (main_var.as_deref(), root_ref.as_deref(), date_end)
+    {
+        let end = (start + 700).min(patched.len());
+        replace_unique_in_range(&mut patched, start..end, &re.about_body, |caps| {
+            let lhs = caps.name("lhs")?.as_str();
+            let jsx = caps.name("jsx")?.as_str();
+            let props = caps.name("props")?.as_str();
+            let c1 = caps.name("c1")?.as_str();
+            let c2 = caps.name("c2")?.as_str();
+            let c3 = caps.name("c3")?.as_str();
+            Some(format!(
+                r#"{lhs}=(0,{jsx}.jsxs)(`div`,{{...{props},children:[{c1},{c2},{c3},(0,{jsx}.jsx)(globalThis.__prismGateMoltenAboutCard,{{main:{main},rootRef:{rref}}})]}})"#
+            ))
+        })
+        .is_some()
+    } else {
+        false
+    };
+    report.record("molten_about_body", body_ok);
+
+    let preload_ok = replace_unique(&mut patched, &re.about_preload, |caps| {
+        let t = caps.name("t")?.as_str();
+        if caps.name("t2")?.as_str() != t {
+            return None;
+        }
+        let n = caps.name("n")?.as_str();
+        let r = caps.name("r")?.as_str();
+        Some(format!(
+            r#"let {n}=await {t}.moltenAbout.describeAbout();await globalThis.__prismGatePreloadAbout?.();let {r}=await {t}.moltenAbout.armAboutOpen();"#
+        ))
+    })
+    .is_some();
+    report.record("molten_about_preload", preload_ok);
+
+    let update_ok = replace_unique(&mut patched, &re.about_update, |caps| {
+        let upd = caps.name("upd")?.as_str();
+        Some(format!(
+            r#"case`check`:globalThis.__prismGateMoltenUpdateCheck?.(false);{upd}.runUpdateAction();return;"#
+        ))
+    })
+    .is_some();
+    report.record("molten_about_update", update_ok);
+
+    if report.matched_count() > 0 {
         patched.push('\n');
-        patched.push_str(&build_molten_about_snippet(api_base));
+        patched.push_str(&build_molten_about_snippet(api_base, &react_mod, &jsx_mod));
     }
-    (patched, hooks)
+    (patched, report)
 }
 
-fn apply_molten_startup_shared_patch(source: &str, api_base: &str) -> (String, usize) {
-    let (mut patched, hooks) = apply_replacements(
-        source,
-        &[(ANCHOR_MOLTEN_GLOBAL_UPDATE, REPLACE_MOLTEN_GLOBAL_UPDATE)],
-    );
-    if hooks > 0 {
+fn apply_molten_startup_shared_patch(source: &str, api_base: &str) -> (String, PatchReport) {
+    let re = molten_regexes();
+    let mut patched = source.to_owned();
+    let mut report = PatchReport::default();
+
+    let update_ok = replace_unique(&mut patched, &re.global_update, |caps| {
+        let pre = caps.name("pre")?.as_str();
+        let body = caps.name("body")?.as_str();
+        Some(format!(
+            r#"{pre}globalThis.__prismGateMoltenUpdateCheck?.(true);{body}"#
+        ))
+    })
+    .is_some();
+    report.record("molten_global_update", update_ok);
+
+    if report.matched_count() > 0 {
         patched.push('\n');
         patched.push_str(&build_molten_update_snippet(api_base));
     }
-    (patched, hooks)
+    (patched, report)
 }
 
-fn update_product_checksum(product_json: &str, workbench_bytes: &[u8]) -> Result<String> {
+fn update_product_checksum(product_json: &str, workbench_bytes: &[u8]) -> Result<(String, String)> {
     let mut root: Value = serde_json::from_str(product_json)?;
     let checksum = STANDARD_NO_PAD.encode(Sha256::digest(workbench_bytes));
     if let Some(checksums) = root.get_mut("checksums").and_then(Value::as_object_mut) {
-        checksums.insert(CHECKSUM_KEY.to_owned(), Value::String(checksum));
+        checksums.insert(CHECKSUM_KEY.to_owned(), Value::String(checksum.clone()));
     }
-    Ok(serde_json::to_string_pretty(&root)?)
+    Ok((serde_json::to_string_pretty(&root)?, checksum))
 }
 
 fn build_workbench_runtime_snippet(api_base: &str) -> String {
     let api_base_json = serde_json::to_string(api_base).expect("valid JSON string");
+    let marker_json = serde_json::to_string(PATCH_MARKER).expect("valid JSON string");
     let template = r#"
 import{useState as __pgUseState,useEffect as __pgUseEffect}from"./react-runtime/react/esm-index-production.js";
 import{jsx as __pgJsx,jsxs as __pgJsxs,Fragment as __pgFrag}from"./react-runtime/react/esm-jsx-runtime-production.js";
 (()=>{
-const __PG_MARKER="__PRISMGATE_UI_PATCH_V2__";
+const __PG_MARKER=__MARKER__;
 if(globalThis.__prismGateUiPatchLoaded===__PG_MARKER)return;
 globalThis.__prismGateUiPatchLoaded=__PG_MARKER;
 const __PG_API=__API_BASE__;
@@ -675,7 +1359,7 @@ percentage:Math.min(100,Math.max(0,Number(bar.used_percent||0)))
 },bar.id||idx);
 })});
 };
-globalThis.__prismGatePersonalUsage=function PrismGatePersonalUsage({onOpenUrl}){
+globalThis.__prismGatePersonalUsage=function PrismGatePersonalUsage({onOpenUrl,footerClass,linkClass}){
 const[data,setData]=__pgUseState(__pgPlanCache.data);
 const[syncing,setSyncing]=__pgUseState(false);
 __pgUseEffect(()=>{
@@ -751,7 +1435,7 @@ __pgJsx("span",{style:{fontSize:"13px",fontWeight:"600",color:"var(--cursor-text
 ]}),
 __pgJsx("div",{style:{display:"flex",flexDirection:"column",gap:"9px"},children:rows})
 ]}):null,
-__pgJsxs("div",{className:"glass-10cfkro glass-20eq2h glass-193t4r6 glass-fifm61 glass-19aaqeu",style:{marginTop:"8px"},children:[zh?"在 ":"View full analytics, logs and provider quotas in "," ",__pgJsx("a",{className:"glass-l1v4ol glass-krqix3 glass-1sur9pj glass-1ypdohk",href:consoleUrl,onClick:onOpenUrl?onOpenUrl(consoleUrl):void 0,children:"PrismGate Console"}),zh?" 查看完整统计、日志与配额池。":"."]})
+__pgJsxs("div",{className:footerClass||"glass-10cfkro glass-20eq2h glass-193t4r6 glass-fifm61 glass-19aaqeu",style:{marginTop:"8px"},children:[zh?"在 ":"View full analytics, logs and provider quotas in "," ",__pgJsx("a",{className:linkClass||"glass-l1v4ol glass-krqix3 glass-1sur9pj glass-1ypdohk",href:consoleUrl,onClick:onOpenUrl?onOpenUrl(consoleUrl):void 0,children:"PrismGate Console"}),zh?" 查看完整统计、日志与配额池。":"."]})
 ]});
 };
 globalThis.__prismGateAboutCard=function PrismGateAboutCard({clipboardService}){
@@ -802,14 +1486,17 @@ fetch(__PG_API+"/api/bridge/check-updates",{method:"POST"})
 __pgFetchAbout(false);
 })();
 "#;
-    template.replace("__API_BASE__", &api_base_json)
+    template
+        .replace("__MARKER__", &marker_json)
+        .replace("__API_BASE__", &api_base_json)
 }
 
-fn build_molten_quota_snippet(api_base: &str) -> String {
+fn build_molten_quota_snippet(api_base: &str, react_mod: &str, jsx_mod: &str) -> String {
     let api_base_json = serde_json::to_string(api_base).expect("valid JSON string");
+    let marker_json = serde_json::to_string(PATCH_MARKER).expect("valid JSON string");
     let template = r#"
 (()=>{
-const __PG_MARKER="__PRISMGATE_UI_PATCH_V2__";
+const __PG_MARKER=__MARKER__;
 if(globalThis.__prismGateMoltenQuotaLoaded===__PG_MARKER)return;
 globalThis.__prismGateMoltenQuotaLoaded=__PG_MARKER;
 const __PG_API=__API_BASE__;
@@ -840,9 +1527,9 @@ return rh>0?d+"d "+rh+"h":d+"d";
 function __pgFetchPlan(){
 return fetch(__PG_API+"/api/bridge/plan-usage",{cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null);
 }
-globalThis.__prismGateMoltenQuotaBars=function PrismGateMoltenQuotaBars({Il}){
-const[data,setData]=(0,Q.useState)(null);
-(0,Q.useEffect)(()=>{
+globalThis.__prismGateMoltenQuotaBars=function PrismGateMoltenQuotaBars({Bar}){
+const[data,setData]=(0,__PG_REACT__.useState)(null);
+(0,__PG_REACT__.useEffect)(()=>{
 let alive=true;
 const load=()=>__pgFetchPlan().then(next=>{if(alive&&next)setData(next)});
 load();
@@ -850,9 +1537,9 @@ const timer=setInterval(load,45000);
 return()=>{alive=false;clearInterval(timer)};
 },[]);
 const bars=data&&Array.isArray(data.quota_bars)?data.quota_bars:[];
-if(!bars.length||typeof Il!=="function")return null;
+if(!bars.length||typeof Bar!=="function")return null;
 const zh=__pgIsZh();
-return (0,$.jsx)($.Fragment,{children:bars.map((bar,idx)=>{
+return (0,__PG_JSX__.jsx)(__PG_JSX__.Fragment,{children:bars.map((bar,idx)=>{
 const winLabel=bar.window_label||(Array.isArray(bar.windows)&&bar.windows[0]?bar.windows[0].label:null);
 const title=winLabel?bar.provider+" · "+winLabel:bar.provider;
 const parts=[];
@@ -862,7 +1549,7 @@ const resetText=__pgFmtReset(bar.resets_at||(Array.isArray(bar.windows)&&bar.win
 if(resetText)parts.push(zh?"重置 "+resetText:"resets "+resetText);
 if(bar.spend_usd!=null&&bar.limit_usd!=null)parts.push(__pgFmtUsd(bar.spend_usd)+" / "+__pgFmtUsd(bar.limit_usd));
 if(Array.isArray(bar.gateway_sources)&&bar.gateway_sources.length)parts.push(bar.gateway_sources.join(" + "));
-return (0,$.jsx)(Il,{
+return (0,__PG_JSX__.jsx)(Bar,{
 title,
 description:parts.length?parts.join(" · "):null,
 footnote:null,
@@ -873,14 +1560,19 @@ percentage:Math.min(100,Math.max(0,Number(bar.used_percent||0)))
 };
 })();
 "#;
-    template.replace("__API_BASE__", &api_base_json)
+    template
+        .replace("__MARKER__", &marker_json)
+        .replace("__API_BASE__", &api_base_json)
+        .replace("__PG_REACT__", react_mod)
+        .replace("__PG_JSX__", jsx_mod)
 }
 
-fn build_molten_personal_usage_snippet(api_base: &str) -> String {
+fn build_molten_personal_usage_snippet(api_base: &str, react_mod: &str, jsx_mod: &str) -> String {
     let api_base_json = serde_json::to_string(api_base).expect("valid JSON string");
+    let marker_json = serde_json::to_string(PATCH_MARKER).expect("valid JSON string");
     let template = r#"
 (()=>{
-const __PG_MARKER="__PRISMGATE_UI_PATCH_V2__";
+const __PG_MARKER=__MARKER__;
 if(globalThis.__prismGateMoltenPuLoaded===__PG_MARKER)return;
 globalThis.__prismGateMoltenPuLoaded=__PG_MARKER;
 const __PG_API=__API_BASE__;
@@ -904,10 +1596,10 @@ if(n>=1e3)return (n/1e3).toFixed(1)+"K";
 return String(Math.round(n));
 }
 globalThis.__prismGateMoltenPersonalUsage=function PrismGateMoltenPersonalUsage({Link,wrapperProps}){
-const[data,setData]=(0,A.useState)(null);
-const[syncing,setSyncing]=(0,A.useState)(false);
+const[data,setData]=(0,__PG_REACT__.useState)(null);
+const[syncing,setSyncing]=(0,__PG_REACT__.useState)(false);
 const load=()=>fetch(__PG_API+"/api/bridge/plan-usage",{cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null);
-(0,A.useEffect)(()=>{
+(0,__PG_REACT__.useEffect)(()=>{
 let alive=true;
 load().then(next=>{if(alive&&next)setData(next)});
 return()=>{alive=false};
@@ -950,48 +1642,53 @@ const rows=models.slice(0,8).map((item,idx)=>{
 const pct=Math.min(100,Math.max(2,Number(item.share_percent||0)));
 const unit=item.unit_price||{};
 const priceLabel="$"+(unit.input_per_million??0)+"/$"+(unit.output_per_million??0)+" /1M";
-return (0,L.jsxs)("div",{style:{display:"flex",flexDirection:"column",gap:"4px"},children:[
-(0,L.jsxs)("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:"8px",fontSize:"12px"},children:[
-(0,L.jsxs)("div",{style:{display:"flex",alignItems:"center",gap:"8px",minWidth:0,overflow:"hidden"},children:[
-(0,L.jsx)("span",{style:{fontWeight:"500",color:"var(--cursor-text-primary, inherit)",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"},children:item.model}),
-(0,L.jsx)("span",{style:metaStyle,children:__pgFmtTokens(item.total_tokens)+" tok · "+item.calls+(zh?" 次":" calls")})
+return (0,__PG_JSX__.jsxs)("div",{style:{display:"flex",flexDirection:"column",gap:"4px"},children:[
+(0,__PG_JSX__.jsxs)("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:"8px",fontSize:"12px"},children:[
+(0,__PG_JSX__.jsxs)("div",{style:{display:"flex",alignItems:"center",gap:"8px",minWidth:0,overflow:"hidden"},children:[
+(0,__PG_JSX__.jsx)("span",{style:{fontWeight:"500",color:"var(--cursor-text-primary, inherit)",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"},children:item.model}),
+(0,__PG_JSX__.jsx)("span",{style:metaStyle,children:__pgFmtTokens(item.total_tokens)+" tok · "+item.calls+(zh?" 次":" calls")})
 ]}),
-(0,L.jsxs)("div",{style:{display:"flex",alignItems:"center",gap:"10px",flexShrink:0},children:[
-(0,L.jsx)("span",{style:metaStyle,children:priceLabel}),
-(0,L.jsx)("span",{style:metaStyle,children:Math.round(Number(item.share_percent||0))+"%"}),
-(0,L.jsx)("span",{style:{fontWeight:"600",minWidth:"52px",textAlign:"right",color:"var(--cursor-text-primary, inherit)"},children:__pgFmtUsd(item.cost_usd)})
+(0,__PG_JSX__.jsxs)("div",{style:{display:"flex",alignItems:"center",gap:"10px",flexShrink:0},children:[
+(0,__PG_JSX__.jsx)("span",{style:metaStyle,children:priceLabel}),
+(0,__PG_JSX__.jsx)("span",{style:metaStyle,children:Math.round(Number(item.share_percent||0))+"%"}),
+(0,__PG_JSX__.jsx)("span",{style:{fontWeight:"600",minWidth:"52px",textAlign:"right",color:"var(--cursor-text-primary, inherit)"},children:__pgFmtUsd(item.cost_usd)})
 ]})
 ]}),
-(0,L.jsx)("div",{style:{height:"4px",width:"100%",borderRadius:"999px",background:"var(--cursor-surface-300, rgba(255,255,255,0.08))",overflow:"hidden"},children:(0,L.jsx)("div",{style:{height:"100%",width:pct+"%",borderRadius:"999px",background:"var(--cursor-blue, #4c9aff)"}})})
+(0,__PG_JSX__.jsx)("div",{style:{height:"4px",width:"100%",borderRadius:"999px",background:"var(--cursor-surface-300, rgba(255,255,255,0.08))",overflow:"hidden"},children:(0,__PG_JSX__.jsx)("div",{style:{height:"100%",width:pct+"%",borderRadius:"999px",background:"var(--cursor-blue, #4c9aff)"}})})
 ]},item.model_id||item.model||idx);
 });
-return (0,L.jsxs)(L.Fragment,{children:[
-models.length?(0,L.jsxs)("div",{style:cardStyle,children:[
-(0,L.jsxs)("div",{style:headerStyle,children:[
-(0,L.jsxs)("div",{style:{display:"flex",alignItems:"baseline",gap:"8px"},children:[
-(0,L.jsx)("span",{style:titleStyle,children:zh?"模型用量与官方定价":"Model Usage & Pricing"}),
-(0,L.jsx)("span",{style:metaStyle,children:pricingCount>0?pricingSource+" · "+pricingCount+(zh?" 个模型":" models"):pricingSource})
+return (0,__PG_JSX__.jsxs)(__PG_JSX__.Fragment,{children:[
+models.length?(0,__PG_JSX__.jsxs)("div",{style:cardStyle,children:[
+(0,__PG_JSX__.jsxs)("div",{style:headerStyle,children:[
+(0,__PG_JSX__.jsxs)("div",{style:{display:"flex",alignItems:"baseline",gap:"8px"},children:[
+(0,__PG_JSX__.jsx)("span",{style:titleStyle,children:zh?"模型用量与官方定价":"Model Usage & Pricing"}),
+(0,__PG_JSX__.jsx)("span",{style:metaStyle,children:pricingCount>0?pricingSource+" · "+pricingCount+(zh?" 个模型":" models"):pricingSource})
 ]}),
-(0,L.jsxs)("div",{style:{display:"flex",alignItems:"center",gap:"10px"},children:[
-(0,L.jsx)("button",{type:"button",onClick:triggerSync,disabled:syncing,style:btnStyle,children:syncing?(zh?"同步中...":"Syncing..."):(zh?"同步官方定价":"Sync Official Prices")}),
-(0,L.jsx)("span",{style:{fontSize:"13px",fontWeight:"600",color:"var(--cursor-text-primary, inherit)"},children:__pgFmtUsd(totalCost)})
+(0,__PG_JSX__.jsxs)("div",{style:{display:"flex",alignItems:"center",gap:"10px"},children:[
+(0,__PG_JSX__.jsx)("button",{type:"button",onClick:triggerSync,disabled:syncing,style:btnStyle,children:syncing?(zh?"同步中...":"Syncing..."):(zh?"同步官方定价":"Sync Official Prices")}),
+(0,__PG_JSX__.jsx)("span",{style:{fontSize:"13px",fontWeight:"600",color:"var(--cursor-text-primary, inherit)"},children:__pgFmtUsd(totalCost)})
 ]})
 ]}),
-(0,L.jsx)("div",{style:{display:"flex",flexDirection:"column",gap:"9px"},children:rows})
+(0,__PG_JSX__.jsx)("div",{style:{display:"flex",flexDirection:"column",gap:"9px"},children:rows})
 ]}):null,
-(0,L.jsxs)("div",{...wrapperProps,style:{marginTop:"8px"},children:[zh?"在 ":"View full analytics, logs and provider quotas in "," ",(0,L.jsx)(Link,{url:consoleUrl,children:"PrismGate Console"}),zh?" 查看完整统计、日志与配额池。":"."]})
+(0,__PG_JSX__.jsxs)("div",{...wrapperProps,style:{marginTop:"8px"},children:[zh?"在 ":"View full analytics, logs and provider quotas in "," ",(0,__PG_JSX__.jsx)(Link,{url:consoleUrl,children:"PrismGate Console"}),zh?" 查看完整统计、日志与配额池。":"."]})
 ]});
 };
 })();
 "#;
-    template.replace("__API_BASE__", &api_base_json)
+    template
+        .replace("__MARKER__", &marker_json)
+        .replace("__API_BASE__", &api_base_json)
+        .replace("__PG_REACT__", react_mod)
+        .replace("__PG_JSX__", jsx_mod)
 }
 
-fn build_molten_about_snippet(api_base: &str) -> String {
+fn build_molten_about_snippet(api_base: &str, react_mod: &str, jsx_mod: &str) -> String {
     let api_base_json = serde_json::to_string(api_base).expect("valid JSON string");
+    let marker_json = serde_json::to_string(PATCH_MARKER).expect("valid JSON string");
     let template = r#"
 (()=>{
-const __PG_MARKER="__PRISMGATE_UI_PATCH_V2__";
+const __PG_MARKER=__MARKER__;
 if(globalThis.__prismGateMoltenAboutLoaded===__PG_MARKER)return;
 globalThis.__prismGateMoltenAboutLoaded=__PG_MARKER;
 const __PG_API=__API_BASE__;
@@ -1019,9 +1716,9 @@ return data;
 .catch(()=>globalThis.__prismGateAboutData);
 };
 globalThis.__prismGateMoltenAboutCard=function PrismGateMoltenAboutCard({main,rootRef}){
-const[info,setInfo]=(0,N.useState)(globalThis.__prismGateAboutData);
-const[copied,setCopied]=(0,N.useState)(false);
-const[checking,setChecking]=(0,N.useState)(false);
+const[info,setInfo]=(0,__PG_REACT__.useState)(globalThis.__prismGateAboutData);
+const[copied,setCopied]=(0,__PG_REACT__.useState)(false);
+const[checking,setChecking]=(0,__PG_REACT__.useState)(false);
 const refit=()=>{
 try{
 const el=rootRef&&rootRef.current;
@@ -1030,7 +1727,7 @@ main.moltenAbout.revealAboutWindow({contentSize:{width:380,height:Math.ceil(el.s
 }
 }catch{}
 };
-(0,N.useEffect)(()=>{
+(0,__PG_REACT__.useEffect)(()=>{
 let alive=true;
 const onData=ev=>{
 if(!alive)return;
@@ -1066,25 +1763,30 @@ ev.preventDefault();
 main.moltenShell.openExternalUrl({url:target});
 }
 };
-return (0,P.jsxs)("div",{style:{marginTop:"10px",paddingTop:"10px",borderTop:"1px solid var(--cursor-stroke-tertiary, rgba(255,255,255,0.1))",display:"flex",flexDirection:"column",alignItems:"center",gap:"4px",width:"100%"},children:[
-(0,P.jsxs)("div",{style:{display:"flex",alignItems:"center",gap:"6px",fontSize:"12px",fontWeight:"600",color:"var(--cursor-text-primary, inherit)"},children:[
-(0,P.jsx)("span",{children:info.app_name+" v"+info.version}),
-(0,P.jsx)("button",{type:"button",onClick:onCopy,style:{fontSize:"10px",padding:"1px 6px",borderRadius:"4px",border:"1px solid var(--cursor-stroke-tertiary, rgba(255,255,255,0.16))",background:"transparent",color:"var(--cursor-text-secondary, inherit)",cursor:"pointer"},children:copied?(zh?"已复制":"Copied"):(zh?"复制":"Copy")})
+return (0,__PG_JSX__.jsxs)("div",{style:{marginTop:"10px",paddingTop:"10px",borderTop:"1px solid var(--cursor-stroke-tertiary, rgba(255,255,255,0.1))",display:"flex",flexDirection:"column",alignItems:"center",gap:"4px",width:"100%"},children:[
+(0,__PG_JSX__.jsxs)("div",{style:{display:"flex",alignItems:"center",gap:"6px",fontSize:"12px",fontWeight:"600",color:"var(--cursor-text-primary, inherit)"},children:[
+(0,__PG_JSX__.jsx)("span",{children:info.app_name+" v"+info.version}),
+(0,__PG_JSX__.jsx)("button",{type:"button",onClick:onCopy,style:{fontSize:"10px",padding:"1px 6px",borderRadius:"4px",border:"1px solid var(--cursor-stroke-tertiary, rgba(255,255,255,0.16))",background:"transparent",color:"var(--cursor-text-secondary, inherit)",cursor:"pointer"},children:copied?(zh?"已复制":"Copied"):(zh?"复制":"Copy")})
 ]}),
-(0,P.jsx)("div",{style:{fontSize:"11px",color:"var(--cursor-text-tertiary, rgba(255,255,255,0.6))",textAlign:"center"},children:info.runtime_mode+" · "+gateways+" · "+info.enabled_models+(zh?" 个模型":" models")}),
-checking?(0,P.jsx)("div",{style:{fontSize:"11px",color:"var(--cursor-text-secondary, rgba(255,255,255,0.75))"},children:zh?"正在检查 PrismGate 更新...":"Checking PrismGate updates..."}):update.available&&update.latest_version?(0,P.jsx)("a",{href:update.release_url||info.console_url,target:"_blank",rel:"noreferrer",onClick:onOpenRelease,style:{fontSize:"11px",fontWeight:"500",color:"var(--cursor-blue, #60a5fa)",textDecoration:"underline"},children:zh?"PrismGate v"+update.latest_version+" 可用":"PrismGate v"+update.latest_version+" available"}):update.checked?(0,P.jsx)("div",{style:{fontSize:"11px",color:"var(--cursor-text-tertiary, rgba(255,255,255,0.55))"},children:zh?"PrismGate 已是最新版本":"PrismGate is up to date"}):null
+(0,__PG_JSX__.jsx)("div",{style:{fontSize:"11px",color:"var(--cursor-text-tertiary, rgba(255,255,255,0.6))",textAlign:"center"},children:info.runtime_mode+" · "+gateways+" · "+info.enabled_models+(zh?" 个模型":" models")}),
+checking?(0,__PG_JSX__.jsx)("div",{style:{fontSize:"11px",color:"var(--cursor-text-secondary, rgba(255,255,255,0.75))"},children:zh?"正在检查 PrismGate 更新...":"Checking PrismGate updates..."}):update.available&&update.latest_version?(0,__PG_JSX__.jsx)("a",{href:update.release_url||info.console_url,target:"_blank",rel:"noreferrer",onClick:onOpenRelease,style:{fontSize:"11px",fontWeight:"500",color:"var(--cursor-blue, #60a5fa)",textDecoration:"underline"},children:zh?"PrismGate v"+update.latest_version+" 可用":"PrismGate v"+update.latest_version+" available"}):update.checked?(0,__PG_JSX__.jsx)("div",{style:{fontSize:"11px",color:"var(--cursor-text-tertiary, rgba(255,255,255,0.55))"},children:zh?"PrismGate 已是最新版本":"PrismGate is up to date"}):null
 ]});
 };
 })();
 "#;
-    template.replace("__API_BASE__", &api_base_json)
+    template
+        .replace("__MARKER__", &marker_json)
+        .replace("__API_BASE__", &api_base_json)
+        .replace("__PG_REACT__", react_mod)
+        .replace("__PG_JSX__", jsx_mod)
 }
 
 fn build_molten_update_snippet(api_base: &str) -> String {
     let api_base_json = serde_json::to_string(api_base).expect("valid JSON string");
+    let marker_json = serde_json::to_string(PATCH_MARKER).expect("valid JSON string");
     let template = r#"
 (()=>{
-const __PG_MARKER="__PRISMGATE_UI_PATCH_V2__";
+const __PG_MARKER=__MARKER__;
 if(globalThis.__prismGateMoltenUpdateLoaded===__PG_MARKER)return;
 globalThis.__prismGateMoltenUpdateLoaded=__PG_MARKER;
 const __PG_API=__API_BASE__;
@@ -1157,7 +1859,9 @@ globalThis.__prismGateAboutCopyBlock=data.copy_block||"";
 .catch(()=>{});
 })();
 "#;
-    template.replace("__API_BASE__", &api_base_json)
+    template
+        .replace("__MARKER__", &marker_json)
+        .replace("__API_BASE__", &api_base_json)
 }
 
 pub fn detect_cursor_app_dir() -> Option<PathBuf> {
@@ -1249,79 +1953,249 @@ fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn patches_all_ide_anchors_and_updates_product_checksum() {
-        let sample = format!(
-            "before {ANCHOR_FDD_SPLIT} mid {ANCHOR_FDD_GROUP} mid {ANCHOR_Y5F_FOOTER} mid {ANCHOR_RJF_TAIL} mid {ANCHOR_AJF_COPY} mid {ANCHOR_IJF_UPDATE} mid {ANCHOR_IDE_CMD_UPDATE} mid {ANCHOR_IDE_NATIVE_ABOUT} end"
-        );
-        let (patched, count) =
-            apply_ide_patch(&sample, "http://127.0.0.1:61017/__byok-api__").unwrap();
-        assert_eq!(count, 8);
-        assert!(patched.contains(PATCH_MARKER));
-        assert!(patched.contains("__prismGateQuotaBars"));
-        assert!(patched.contains("__prismGatePersonalUsage"));
-        assert!(patched.contains("__prismGateAboutCard"));
-        assert!(patched.contains("__prismGateFormatAboutCopy"));
-        assert!(patched.contains("__prismGateTriggerUpdateCheck"));
+    fn sample_workbench(names: [&str; 8]) -> String {
+        let [split_lhs, frag, jsx, bar, footer_fn, about_item, about_date_fn, cmd_title] = names;
+        format!(
+            concat!(
+                r#"before {split_lhs}=u&&k==="split"?KR({frag},{{children:[{jsx}({bar},{{description:o,footnote:s,percentage:a,title:l}}),{jsx}({bar},{{footnote:i,muted:!0,percentage:n,title:r}})]}}):null "#,
+                r#"mid O=KR(zs.Group,{{accessibleLabel:M,variant:"tinted",children:[{split_lhs},L,N]}}) "#,
+                r#"mid {footer_fn}("div",{{className:"glass-foo glass-bar",children:["View more advanced analytics in the"," ",RT("a",{{className:"glass-link",href:d,onClick:h(d),children:"web dashboard"}}),"."]}}) "#,
+                r#"mid t.date?jR({about_item},{{clipboardService:e,copyAriaLabel:v(9999,null),copyValue:t.date,title:t.date,children:jR($r,{{as:"p",color:"tertiary",size:"sm",children:{about_date_fn}(t.date)}})}}):null]}})]}}}})}} "#,
+                r#"mid T=Hie(()=>{{t.writeText(n.copyText),o()}},[t,n.copyText,o]) "#,
+                r#"mid const d=Hie(()=>{{e.executeCommand("update.checkForUpdate").catch(Qi)}},[e]) "#,
+                r#"mid id:"update.checkForUpdate",title:{cmd_title},category:{{value:vi(Bi),original:vi(Bi)}},f1:!0,precondition:q8.isEqualTo("idle")}})}}async run(e){{return e.get(hw).checkForUpdates(!0)}} "#,
+                "mid async showNativeAboutMessageBox(e,t){{const{{response:i}}=await this.nativeHostService.showMessageBox({{type:\"info\",message:e.productName,detail:`\n${{t}}`,buttons:[v(13058,null),v(13059,null)],targetWindowId:gs().vscodeWindowId}});i===0&&await this.clipboardService.writeText(e.copyText)}} end"
+            ),
+            split_lhs = split_lhs,
+            frag = frag,
+            jsx = jsx,
+            bar = bar,
+            footer_fn = footer_fn,
+            about_item = about_item,
+            about_date_fn = about_date_fn,
+            cmd_title = cmd_title,
+        )
+    }
 
-        let product = r#"{"nameShort":"Grok Build","checksums":{"vs/workbench/workbench.desktop.main.js":"old"}}"#;
-        let updated = update_product_checksum(product, patched.as_bytes()).unwrap();
+    #[test]
+    fn patches_workbench_across_minified_versions_and_updates_checksum() {
+        let v14 = sample_workbench(["D", "GYi", "IC", "xds", "Umt", "x3d", "KCf", "Ols"]);
+        let v23 = sample_workbench(["x", "KYi", "C2", "Hds", "Wmt", "r6d", "L1f", "zls"]);
+        let future = sample_workbench(["q9", "Z_f", "$j", "Bar9", "Div2", "Abt8", "Fmt3", "Ttl7"]);
+
+        for (label, sample, expected_bar) in [
+            ("v14", v14, "xds"),
+            ("v23", v23, "Hds"),
+            ("future", future, "Bar9"),
+        ] {
+            let (patched, report) =
+                apply_workbench_patch(&sample, "http://127.0.0.1:61017/__byok-api__").unwrap();
+            assert_eq!(
+                report.matched_count(),
+                8,
+                "failed for {label}: {:?}",
+                report.missed
+            );
+            assert!(patched.contains(PATCH_MARKER));
+            assert!(patched.contains(&format!("xds:{expected_bar}")));
+            assert!(patched.contains("__prismGateQuotaBars"));
+            assert!(patched.contains("__prismGatePersonalUsage"));
+            assert!(patched.contains("__prismGateAboutCard"));
+            assert!(patched.contains("__prismGateFormatAboutCopy"));
+            assert!(patched.contains("__prismGateTriggerUpdateCheck"));
+        }
+
+        let product = r#"{"version":"3.34.23","commit":"abc","checksums":{"vs/workbench/workbench.desktop.main.js":"old"}}"#;
+        let (updated, checksum) = update_product_checksum(product, b"patched").unwrap();
         let parsed: Value = serde_json::from_str(&updated).unwrap();
-        let expected = STANDARD_NO_PAD.encode(Sha256::digest(patched.as_bytes()));
-        assert_eq!(
-            parsed["checksums"]["vs/workbench/workbench.desktop.main.js"],
-            expected
-        );
+        let expected = STANDARD_NO_PAD.encode(Sha256::digest(b"patched"));
+        assert_eq!(checksum, expected);
+        assert_eq!(parsed["checksums"][CHECKSUM_KEY], expected);
     }
 
     #[test]
-    fn patches_all_glass_anchors() {
-        let sample = format!(
-            "before {ANCHOR_GLASS_SPLIT} mid {ANCHOR_GLASS_GROUP} mid {ANCHOR_GLASS_FOOTER} mid {ANCHOR_GLASS_ABOUT_TAIL} mid {ANCHOR_GLASS_ABOUT_COPY} mid {ANCHOR_GLASS_ABOUT_UPDATE} mid {ANCHOR_GLASS_CMD_UPDATE} mid {ANCHOR_GLASS_NATIVE_ABOUT} end"
+    fn patches_molten_targets_with_dynamic_react_and_jsx_bindings() {
+        let (csp, csp_hooks) = apply_molten_html_csp(
+            r#"<meta content="connect-src 'self' ws: https://example.com;">"#,
         );
-        let (patched, count) =
-            apply_glass_patch(&sample, "http://127.0.0.1:61017/__byok-api__").unwrap();
-        assert_eq!(count, 8);
-        assert!(patched.contains(PATCH_MARKER));
-        assert!(patched.contains("xds:gAo"));
-    }
-
-    #[test]
-    fn patches_all_molten_targets() {
-        let (csp, csp_hooks) =
-            apply_molten_html_csp(&format!("<meta content=\"{ANCHOR_MOLTEN_CSP}\">"));
         assert_eq!(csp_hooks, 1);
         assert!(csp.contains("http://127.0.0.1:*"));
+        assert!(csp.contains("http://localhost:*"));
         assert!(csp.contains(PATCH_MARKER));
 
-        let sv_src = format!(
-            "a {ANCHOR_MOLTEN_SPLIT_AUTO} b {ANCHOR_MOLTEN_SPLIT_NAMED} c {ANCHOR_MOLTEN_CURSOR_ONLY} d {ANCHOR_MOLTEN_GROUP} e"
+        let sv_src = concat!(
+            r#"const[a]=(0,R9.useState)(null);"#,
+            r#"case`split`:{let e;e=(0,$.jsx)(BarX,{description:n.auto.description,footnote:n.auto.footnote,percentage:n.auto.percent,title:n.auto.label});"#,
+            r#"r=(0,$.jsx)(BarX,{description:n.named.description,footnote:n.named.footnote,muted:!0,percentage:n.named.percent,title:n.named.label})}"#,
+            r#"case`cursorModelsOnly`:{e=(0,$.jsx)(BarX,{description:n.auto.description,footnote:n.auto.footnote,percentage:n.auto.percent,title:n.auto.label})}"#,
+            r#"c._(`Included in {planName}`);"#,
+            r#"_=(0,$.jsx)(l.Body,{background:`elevated`,children:(0,$.jsx)(Y.Group,{accessibleLabel:f,children:g})})"#,
         );
-        let (sv, sv_hooks) =
-            apply_molten_settings_view_patch(&sv_src, "http://127.0.0.1:61017/__byok-api__");
-        assert_eq!(sv_hooks, 4);
-        assert!(sv.contains("__prismGateMoltenQuotaBars"));
+        let (sv, sv_report) =
+            apply_molten_settings_view_patch(sv_src, "http://127.0.0.1:61017/__byok-api__");
+        assert_eq!(sv_report.matched_count(), 4, "{:?}", sv_report.missed);
+        assert!(sv.contains("{Bar:BarX}"));
+        assert!(sv.contains("(0,R9.useState)"));
+        assert!(sv.contains("(0,$.jsx)"));
+        assert!(sv.contains(PATCH_MARKER));
 
-        let (pu, pu_hooks) = apply_molten_personal_usage_patch(
-            &format!("x {ANCHOR_MOLTEN_PU_CHART} y"),
-            "http://127.0.0.1:61017/__byok-api__",
+        let pu_src = concat!(
+            r#"const[x]=(0,j.useState)(null);"#,
+            r#"(0,z.jsx)(`div`,{...K,children:(0,z.jsx)(a,{components:{0:(0,z.jsx)(J,{url:`${i}/dashboard/analytics`})},id:`View more advanced analytics in the <0>web dashboard</0>.`})})"#,
         );
-        assert_eq!(pu_hooks, 1);
-        assert!(pu.contains("__prismGateMoltenPersonalUsage"));
+        let (pu, pu_report) =
+            apply_molten_personal_usage_patch(pu_src, "http://127.0.0.1:61017/__byok-api__");
+        assert_eq!(pu_report.matched_count(), 1, "{:?}", pu_report.missed);
+        assert!(pu.contains("{Link:J,wrapperProps:K}"));
+        assert!(pu.contains("(0,j.useState)"));
+        assert!(pu.contains("(0,z.jsxs)"));
 
-        let ab_src = format!(
-            "a {ANCHOR_MOLTEN_ABOUT_COPY} b {ANCHOR_MOLTEN_ABOUT_BODY} c {ANCHOR_MOLTEN_ABOUT_PRELOAD} d {ANCHOR_MOLTEN_ABOUT_UPDATE} e"
+        let ab_src = concat!(
+            r#"let h=(0,N.useRef)(null);"#,
+            r#"y=()=>{i.moltenShell.writeClipboardText({text:n.copyText}),c()};"#,
+            r#"H=n.date===null?null:(0,F.jsx)(le,{copyLabel:m({id:`ltiG80`}),copyValue:n.date,main:i,children:null});"#,
+            r#"U=(0,F.jsxs)(`div`,{...ie,children:[L,V,H]});"#,
+            r#"ce=(0,F.jsxs)(`div`,{ref:h,...E,"aria-labelledby":_,"data-component":`molten-about`,role:`dialog`,children:[D,$]});"#,
+            r#"let n=await t.moltenAbout.describeAbout(),r=await t.moltenAbout.armAboutOpen();"#,
+            r#"case`check`:u.runUpdateAction();return;"#,
         );
-        let (ab, ab_hooks) =
-            apply_molten_about_patch(&ab_src, "http://127.0.0.1:61017/__byok-api__");
-        assert_eq!(ab_hooks, 4);
-        assert!(ab.contains("__prismGateMoltenAboutCard"));
+        let (ab, ab_report) =
+            apply_molten_about_patch(ab_src, "http://127.0.0.1:61017/__byok-api__");
+        assert_eq!(ab_report.matched_count(), 4, "{:?}", ab_report.missed);
+        assert!(ab.contains("{main:i,rootRef:h}"));
+        assert!(ab.contains("(0,N.useState)"));
+        assert!(ab.contains("(0,F.jsxs)"));
 
-        let (ss, ss_hooks) = apply_molten_startup_shared_patch(
-            &format!("x {ANCHOR_MOLTEN_GLOBAL_UPDATE} y"),
-            "http://127.0.0.1:61017/__byok-api__",
-        );
-        assert_eq!(ss_hooks, 1);
+        let ss_src = r#"function b0t(){window.moltenUpdate.runUpdateAction()}"#;
+        let (ss, ss_report) =
+            apply_molten_startup_shared_patch(ss_src, "http://127.0.0.1:61017/__byok-api__");
+        assert_eq!(ss_report.matched_count(), 1, "{:?}", ss_report.missed);
         assert!(ss.contains("__prismGateMoltenUpdateCheck"));
+    }
+
+    #[test]
+    fn refreshes_product_backup_and_reapplies_after_cursor_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("app");
+        let backup_root = dir.path().join("backup");
+        let wb_dir = app_dir.join("out/vs/workbench");
+        let molten_assets = app_dir.join(MOLTEN_ASSETS_REL);
+        fs::create_dir_all(&wb_dir).unwrap();
+        fs::create_dir_all(&molten_assets).unwrap();
+
+        let api_base = "http://127.0.0.1:61017/__byok-api__";
+        let wb_v14 = sample_workbench(["D", "GYi", "IC", "xds", "Umt", "x3d", "KCf", "Ols"]);
+        fs::write(app_dir.join(WORKBENCH_REL_PATH), &wb_v14).unwrap();
+        fs::write(
+            app_dir.join(PRODUCT_JSON_NAME),
+            r#"{"version":"3.34.14","commit":"c14","checksums":{"vs/workbench/workbench.desktop.main.js":"orig14"}}"#,
+        )
+        .unwrap();
+
+        let first = apply_to_app_dir_with_backup(&app_dir, &backup_root, api_base).unwrap();
+        assert_eq!(first.applied_hooks, 8);
+        assert!(!needs_reapply_with_backup(&app_dir, &backup_root, api_base).unwrap());
+
+        let wb_v23 = sample_workbench(["x", "KYi", "C2", "Hds", "Wmt", "r6d", "L1f", "zls"]);
+        fs::write(app_dir.join(WORKBENCH_REL_PATH), &wb_v23).unwrap();
+        fs::write(
+            app_dir.join(PRODUCT_JSON_NAME),
+            r#"{"version":"3.34.23","commit":"c23","checksums":{"vs/workbench/workbench.desktop.main.js":"orig23"}}"#,
+        )
+        .unwrap();
+
+        assert!(needs_reapply_with_backup(&app_dir, &backup_root, api_base).unwrap());
+        let second = apply_to_app_dir_with_backup(&app_dir, &backup_root, api_base).unwrap();
+        assert_eq!(second.applied_hooks, 8);
+        assert!(!needs_reapply_with_backup(&app_dir, &backup_root, api_base).unwrap());
+
+        let patched_product: Value =
+            serde_json::from_str(&fs::read_to_string(app_dir.join(PRODUCT_JSON_NAME)).unwrap())
+                .unwrap();
+        assert_eq!(patched_product["version"], "3.34.23");
+        assert_eq!(patched_product["commit"], "c23");
+
+        assert!(restore_app_dir_with_backup(&app_dir, &backup_root).unwrap());
+        let restored_product: Value =
+            serde_json::from_str(&fs::read_to_string(app_dir.join(PRODUCT_JSON_NAME)).unwrap())
+                .unwrap();
+        assert_eq!(restored_product["version"], "3.34.23");
+        assert_eq!(restored_product["checksums"][CHECKSUM_KEY], "orig23");
+        assert_eq!(
+            fs::read_to_string(app_dir.join(WORKBENCH_REL_PATH)).unwrap(),
+            wb_v23
+        );
+    }
+
+    #[test]
+    fn verifies_real_cursor_app_copy_when_env_is_set() {
+        let Ok(src_raw) = std::env::var("PRISMGATE_VERIFY_CURSOR_APP_DIR") else {
+            return;
+        };
+        let src_dir = PathBuf::from(src_raw);
+        let temp = tempfile::tempdir().unwrap();
+        let copy_dir = temp.path().join("app");
+        let backup_root = temp.path().join("backup");
+
+        let mut to_copy = vec![
+            WORKBENCH_REL_PATH.to_owned(),
+            GLASS_WORKBENCH_REL_PATH.to_owned(),
+            PRODUCT_JSON_NAME.to_owned(),
+            MOLTEN_INDEX_HTML_REL.to_owned(),
+            MOLTEN_POPOUT_HTML_REL.to_owned(),
+        ];
+        for prefix in [
+            "settings-view-",
+            "personal-usage-",
+            "about-window-",
+            "startup-shared-",
+        ] {
+            if let Some(rel) = find_molten_asset(&src_dir, prefix, None) {
+                to_copy.push(rel);
+            }
+        }
+        for rel in &to_copy {
+            let src_file = src_dir.join(rel);
+            if src_file.is_file() {
+                let dst_file = copy_dir.join(rel);
+                if let Some(parent) = dst_file.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::copy(&src_file, &dst_file).unwrap();
+            }
+        }
+
+        let api_base = "http://127.0.0.1:61017/__byok-api__";
+        assert!(needs_reapply_with_backup(&copy_dir, &backup_root, api_base).unwrap());
+        let outcome = apply_to_app_dir_with_backup(&copy_dir, &backup_root, api_base).unwrap();
+        assert_eq!(outcome.applied_hooks, 28);
+        assert!(!needs_reapply_with_backup(&copy_dir, &backup_root, api_base).unwrap());
+
+        if let Ok(dump_raw) = std::env::var("PRISMGATE_VERIFY_DUMP_DIR") {
+            let dump_dir = PathBuf::from(dump_raw);
+            fs::create_dir_all(&dump_dir).unwrap();
+            for rel in &to_copy {
+                if rel.ends_with(".js") {
+                    let src_patched = copy_dir.join(rel);
+                    if src_patched.is_file() {
+                        let name = rel.replace('/', "_");
+                        fs::copy(&src_patched, dump_dir.join(name)).unwrap();
+                    }
+                }
+            }
+        }
+
+        assert!(restore_app_dir_with_backup(&copy_dir, &backup_root).unwrap());
+        for rel in &to_copy {
+            let orig = src_dir.join(rel);
+            let restored = copy_dir.join(rel);
+            if orig.is_file() {
+                assert_eq!(
+                    fs::read(&orig).unwrap(),
+                    fs::read(&restored).unwrap(),
+                    "mismatch on {rel}"
+                );
+            }
+        }
     }
 }

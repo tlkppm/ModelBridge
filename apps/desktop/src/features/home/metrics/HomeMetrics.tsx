@@ -22,6 +22,12 @@ export type HomeMetricsData = {
   promptTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  estimatedCostUsd?: number;
+  inputCostUsd?: number;
+  outputCostUsd?: number;
+  cacheReadCostUsd?: number;
+  cacheWriteCostUsd?: number;
+  pricingSource?: string;
 };
 
 function formatMetricValue(value: number) {
@@ -122,13 +128,30 @@ export function HomeMetrics({
   );
   const successfulCallRate = calculateRate(data.successfulCalls, data.llmCalls);
 
-  const costs = {
-    input: priceTokens(inputTokens, pricing.input_per_million),
-    output: priceTokens(outputTokens, pricing.output_per_million),
-    cacheRead: priceTokens(data.cacheReadTokens, pricing.cache_read_per_million),
-    cacheWrite: priceTokens(data.cacheWriteTokens, pricing.cache_write_per_million),
-  };
-  const totalCost = costs.input + costs.output + costs.cacheRead + costs.cacheWrite;
+  const hasServerCost =
+    data.estimatedCostUsd !== undefined &&
+    data.inputCostUsd !== undefined &&
+    data.outputCostUsd !== undefined &&
+    data.cacheReadCostUsd !== undefined &&
+    data.cacheWriteCostUsd !== undefined;
+  const usesOfficialPricing =
+    hasServerCost && Boolean(data.pricingSource) && data.pricingSource !== "fallback";
+  const costs = hasServerCost
+    ? {
+        input: data.inputCostUsd ?? 0,
+        output: data.outputCostUsd ?? 0,
+        cacheRead: data.cacheReadCostUsd ?? 0,
+        cacheWrite: data.cacheWriteCostUsd ?? 0,
+      }
+    : {
+        input: priceTokens(inputTokens, pricing.input_per_million),
+        output: priceTokens(outputTokens, pricing.output_per_million),
+        cacheRead: priceTokens(data.cacheReadTokens, pricing.cache_read_per_million),
+        cacheWrite: priceTokens(data.cacheWriteTokens, pricing.cache_write_per_million),
+      };
+  const totalCost = hasServerCost
+    ? (data.estimatedCostUsd ?? costs.input + costs.output + costs.cacheRead + costs.cacheWrite)
+    : costs.input + costs.output + costs.cacheRead + costs.cacheWrite;
   const cacheCost = costs.cacheRead + costs.cacheWrite;
 
   const callsTooltipLines = [
@@ -162,44 +185,85 @@ export function HomeMetrics({
     }),
   ];
 
-  const costFormulaRows = [
-    {
-      key: "input",
-      color: theme.series.input,
-      text: t("普通输入：{tokens} × ${price}/1M = {cost}", {
-        tokens: formatMetricValue(inputTokens),
-        price: pricing.input_per_million,
-        cost: formatUSD(costs.input),
-      }),
-    },
-    {
-      key: "output",
-      color: theme.series.output,
-      text: t("模型输出：{tokens} × ${price}/1M = {cost}", {
-        tokens: formatMetricValue(outputTokens),
-        price: pricing.output_per_million,
-        cost: formatUSD(costs.output),
-      }),
-    },
-    {
-      key: "cacheRead",
-      color: theme.series.cacheRead,
-      text: t("缓存读取：{tokens} × ${price}/1M = {cost}", {
-        tokens: formatMetricValue(data.cacheReadTokens),
-        price: pricing.cache_read_per_million,
-        cost: formatUSD(costs.cacheRead),
-      }),
-    },
-    {
-      key: "cacheWrite",
-      color: theme.series.cacheWrite,
-      text: t("缓存写入：{tokens} × ${price}/1M = {cost}", {
-        tokens: formatMetricValue(data.cacheWriteTokens),
-        price: pricing.cache_write_per_million,
-        cost: formatUSD(costs.cacheWrite),
-      }),
-    },
-  ];
+  const costFormulaRows = usesOfficialPricing
+    ? [
+        {
+          key: "input",
+          color: theme.series.input,
+          text: t("普通输入：{tokens} = {cost}", {
+            tokens: formatMetricValue(inputTokens),
+            cost: formatUSD(costs.input),
+          }),
+        },
+        {
+          key: "output",
+          color: theme.series.output,
+          text: t("模型输出：{tokens} = {cost}", {
+            tokens: formatMetricValue(outputTokens),
+            cost: formatUSD(costs.output),
+          }),
+        },
+        {
+          key: "cacheRead",
+          color: theme.series.cacheRead,
+          text: t("缓存读取：{tokens} = {cost}", {
+            tokens: formatMetricValue(data.cacheReadTokens),
+            cost: formatUSD(costs.cacheRead),
+          }),
+        },
+        {
+          key: "cacheWrite",
+          color: theme.series.cacheWrite,
+          text: t("缓存写入：{tokens} = {cost}", {
+            tokens: formatMetricValue(data.cacheWriteTokens),
+            cost: formatUSD(costs.cacheWrite),
+          }),
+        },
+      ]
+    : [
+        {
+          key: "input",
+          color: theme.series.input,
+          text: t("普通输入：{tokens} × ${price}/1M = {cost}", {
+            tokens: formatMetricValue(inputTokens),
+            price: pricing.input_per_million,
+            cost: formatUSD(costs.input),
+          }),
+        },
+        {
+          key: "output",
+          color: theme.series.output,
+          text: t("模型输出：{tokens} × ${price}/1M = {cost}", {
+            tokens: formatMetricValue(outputTokens),
+            price: pricing.output_per_million,
+            cost: formatUSD(costs.output),
+          }),
+        },
+        {
+          key: "cacheRead",
+          color: theme.series.cacheRead,
+          text: t("缓存读取：{tokens} × ${price}/1M = {cost}", {
+            tokens: formatMetricValue(data.cacheReadTokens),
+            price: pricing.cache_read_per_million,
+            cost: formatUSD(costs.cacheRead),
+          }),
+        },
+        {
+          key: "cacheWrite",
+          color: theme.series.cacheWrite,
+          text: t("缓存写入：{tokens} × ${price}/1M = {cost}", {
+            tokens: formatMetricValue(data.cacheWriteTokens),
+            price: pricing.cache_write_per_million,
+            cost: formatUSD(costs.cacheWrite),
+          }),
+        },
+      ];
+
+  const costSummaryTitle = usesOfficialPricing
+    ? data.pricingSource === "mixed"
+      ? t("按各模型上游官方定价汇总（未命中回退兜底单价）。")
+      : t("按各模型上游官方定价汇总（{source}）。", { source: data.pricingSource ?? "models.dev" })
+    : t("按配置的 Token 价格估算。");
 
   const tokenBarTotal = inputTokens + data.cacheReadTokens + data.cacheWriteTokens + outputTokens;
   const tokenSegments = [
@@ -356,7 +420,7 @@ export function HomeMetrics({
             >
               <div className="space-y-0.5">
                 <div className="text-xs font-semibold text-primary">
-                  {t("按配置的 Token 价格估算。")}
+                  {costSummaryTitle}
                 </div>
                 <div className="text-xs text-secondary">
                   {t("缓存统计策略：默认口径（{rate}）", {

@@ -19,6 +19,8 @@ const LITELLM_PRICING_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const SYNC_TIMEOUT: Duration = Duration::from_secs(12);
 const STALE_AFTER_MS: i64 = 12 * 60 * 60 * 1000;
+const RETRY_EMPTY_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const BACKGROUND_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 const PRIORITY_PROVIDERS: [&str; 12] = [
     "anthropic",
@@ -33,6 +35,16 @@ const PRIORITY_PROVIDERS: [&str; 12] = [
     "mistral",
     "meta",
     "cohere",
+];
+
+const AGGREGATOR_PROVIDERS: [&str; 7] = [
+    "openrouter",
+    "vercel",
+    "google-vertex",
+    "amazon-bedrock",
+    "azure",
+    "github-models",
+    "cloudflare-ai-gateway",
 ];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -99,6 +111,13 @@ impl OfficialModelPrice {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedModelPrice {
+    pub unit_price: OfficialModelPrice,
+    pub pricing_source: String,
+    pub matched_official: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct OfficialPricingSnapshot {
     pub synced_at_ms: i64,
@@ -135,6 +154,7 @@ impl OfficialPricingCatalog {
             .await
             .ok()
             .flatten()
+            .map(normalize_snapshot)
             .unwrap_or_default();
         Self {
             store,
@@ -144,17 +164,37 @@ impl OfficialPricingCatalog {
     }
 
     pub fn spawn_background_sync(&self) {
-        let stale = {
-            let guard = self.snapshot.read();
-            guard.models.is_empty() || now_ms() - guard.synced_at_ms >= STALE_AFTER_MS
-        };
-        if !stale {
-            return;
-        }
         let catalog = self.clone();
         tokio::spawn(async move {
-            if let Err(error) = catalog.sync_now().await {
-                tracing::debug!(%error, "background official model pricing sync skipped");
+            loop {
+                let (empty, stale) = {
+                    let guard = catalog.snapshot.read();
+                    let empty = guard.models.is_empty();
+                    let stale = empty || now_ms() - guard.synced_at_ms >= STALE_AFTER_MS;
+                    (empty, stale)
+                };
+                if stale {
+                    match catalog.sync_now().await {
+                        Ok(status) => {
+                            tracing::info!(
+                                source = %status.source,
+                                model_count = status.model_count,
+                                "synced upstream official model pricing catalog"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "background official pricing sync failed");
+                            tokio::time::sleep(if empty {
+                                RETRY_EMPTY_INTERVAL
+                            } else {
+                                BACKGROUND_CHECK_INTERVAL
+                            })
+                            .await;
+                            continue;
+                        }
+                    }
+                }
+                tokio::time::sleep(BACKGROUND_CHECK_INTERVAL).await;
             }
         });
     }
@@ -164,7 +204,7 @@ impl OfficialPricingCatalog {
         if guard.models.is_empty() {
             OfficialPricingStatus {
                 synced_at_ms: None,
-                source: "unsynced".into(),
+                source: String::new(),
                 model_count: 0,
             }
         } else {
@@ -179,6 +219,24 @@ impl OfficialPricingCatalog {
     pub fn resolve(&self, model_name: &str, fallback: &TokenPricingSettings) -> OfficialModelPrice {
         let guard = self.snapshot.read();
         resolve_model_price(model_name, &guard.models, fallback)
+    }
+
+    pub fn resolve_call(
+        &self,
+        model_id: &str,
+        display_name: &str,
+        fast: bool,
+        fallback: &TokenPricingSettings,
+    ) -> ResolvedModelPrice {
+        let guard = self.snapshot.read();
+        resolve_call_price(
+            model_id,
+            display_name,
+            fast,
+            &guard.models,
+            &guard.source,
+            fallback,
+        )
     }
 
     pub async fn sync_now(&self) -> Result<OfficialPricingStatus> {
@@ -210,54 +268,176 @@ impl OfficialPricingCatalog {
     }
 }
 
+fn normalize_snapshot(mut snapshot: OfficialPricingSnapshot) -> OfficialPricingSnapshot {
+    let mut normalized = BTreeMap::new();
+    for (key, price) in &snapshot.models {
+        let slug = canonical_catalog_slug(key);
+        if !slug.is_empty() && key != &slug {
+            normalized.entry(slug).or_insert(*price);
+        }
+    }
+    for (key, price) in snapshot.models {
+        let slug = canonical_catalog_slug(&key);
+        if !slug.is_empty() && key == slug {
+            normalized.insert(slug, price);
+        }
+    }
+    snapshot.models = normalized;
+    snapshot
+}
+
+fn canonical_catalog_slug(model_id: &str) -> String {
+    normalize_slug(
+        model_id
+            .rsplit_once('/')
+            .map(|(_, t)| t)
+            .unwrap_or(model_id),
+    )
+    .replace('.', "-")
+}
+
 pub fn resolve_model_price(
     model_name: &str,
     synced: &BTreeMap<String, OfficialModelPrice>,
     fallback: &TokenPricingSettings,
 ) -> OfficialModelPrice {
+    resolve_from_table(model_name, synced)
+        .unwrap_or_else(|| OfficialModelPrice::from_fallback(fallback))
+}
+
+pub fn resolve_call_price(
+    model_id: &str,
+    display_name: &str,
+    fast: bool,
+    synced: &BTreeMap<String, OfficialModelPrice>,
+    source: &str,
+    fallback: &TokenPricingSettings,
+) -> ResolvedModelPrice {
+    let official_source = if source.trim().is_empty() {
+        "models.dev".to_owned()
+    } else {
+        source.to_owned()
+    };
+
+    if !synced.is_empty() {
+        if fast {
+            for raw in [model_id, display_name] {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                if let Some(price) = resolve_fast_exact(raw, synced) {
+                    return ResolvedModelPrice {
+                        unit_price: price,
+                        pricing_source: official_source,
+                        matched_official: true,
+                    };
+                }
+            }
+        }
+        for raw in [model_id, display_name] {
+            if raw.trim().is_empty() {
+                continue;
+            }
+            if let Some(price) = resolve_from_table(raw, synced) {
+                return ResolvedModelPrice {
+                    unit_price: price,
+                    pricing_source: official_source,
+                    matched_official: true,
+                };
+            }
+        }
+    }
+
+    ResolvedModelPrice {
+        unit_price: OfficialModelPrice::from_fallback(fallback),
+        pricing_source: "fallback".to_owned(),
+        matched_official: false,
+    }
+}
+
+fn resolve_fast_exact(
+    model_name: &str,
+    synced: &BTreeMap<String, OfficialModelPrice>,
+) -> Option<OfficialModelPrice> {
+    for key in candidate_keys(model_name) {
+        let fast_key = if key.ends_with("-fast") {
+            key
+        } else {
+            format!("{key}-fast")
+        };
+        if let Some(price) = synced.get(&fast_key) {
+            return Some(*price);
+        }
+    }
+    None
+}
+
+fn resolve_from_table(
+    model_name: &str,
+    synced: &BTreeMap<String, OfficialModelPrice>,
+) -> Option<OfficialModelPrice> {
     if synced.is_empty() {
-        return OfficialModelPrice::from_fallback(fallback);
+        return None;
     }
     let candidates = candidate_keys(model_name);
     for key in &candidates {
         if let Some(price) = synced.get(key) {
-            return *price;
+            return Some(*price);
         }
     }
-    if let Some(price) = fuzzy_lookup(&candidates, synced) {
-        return price;
-    }
-    OfficialModelPrice::from_fallback(fallback)
+    fuzzy_lookup(&candidates, synced)
 }
 
 fn fuzzy_lookup(
     candidates: &[String],
     table: &BTreeMap<String, OfficialModelPrice>,
 ) -> Option<OfficialModelPrice> {
-    let mut best: Option<(usize, OfficialModelPrice)> = None;
+    let mut best: Option<(usize, usize, OfficialModelPrice)> = None;
     for candidate in candidates {
         if candidate.len() < 4 {
             continue;
         }
+        let candidate_fast = candidate.ends_with("-fast");
         for (key, price) in table {
             if key.len() < 4 {
                 continue;
             }
-            let score = if key.ends_with(candidate.as_str())
+            if key.ends_with("-fast") && !candidate_fast {
+                continue;
+            }
+            let score = if key.len() > candidate.len()
+                && key.ends_with(candidate.as_str())
                 && key.as_bytes()[key.len() - candidate.len() - 1] == b'-'
             {
                 candidate.len() + 20
-            } else if candidate.starts_with(key.as_str()) || key.starts_with(candidate.as_str()) {
-                key.len().min(candidate.len())
+            } else if candidate.len() > key.len()
+                && candidate.starts_with(key.as_str())
+                && candidate.as_bytes()[key.len()] == b'-'
+            {
+                key.len()
+            } else if key.len() > candidate.len()
+                && key.starts_with(candidate.as_str())
+                && key.as_bytes()[candidate.len()] == b'-'
+            {
+                candidate.len()
             } else {
                 0
             };
-            if score > 0 && best.is_none_or(|(best_score, _)| score > best_score) {
-                best = Some((score, *price));
+            if score > 0 {
+                let len_diff = key.len().abs_diff(candidate.len());
+                let better = match best {
+                    None => true,
+                    Some((best_score, best_diff, _)) => {
+                        score > best_score || (score == best_score && len_diff < best_diff)
+                    }
+                };
+                if better {
+                    best = Some((score, len_diff, *price));
+                }
             }
         }
     }
-    best.map(|(_, price)| price)
+    best.map(|(_, _, price)| price)
 }
 
 fn candidate_keys(raw: &str) -> Vec<String> {
@@ -275,15 +455,19 @@ fn candidate_keys(raw: &str) -> Vec<String> {
     push_unique(&mut keys, normalized.clone());
 
     let dash_only = normalized.replace('.', "-");
-    push_unique(&mut keys, dash_only);
+    push_unique(&mut keys, dash_only.clone());
 
     let base = strip_variant_suffix(&normalized);
     push_unique(&mut keys, base.clone());
-    push_unique(&mut keys, base.replace('.', "-"));
+    let base_dash = base.replace('.', "-");
+    push_unique(&mut keys, base_dash.clone());
 
     if let Some(compact_version) = collapse_minor_version(&base) {
         push_unique(&mut keys, compact_version.clone());
         push_unique(&mut keys, compact_version.replace('.', "-"));
+    }
+    if let Some(compact_dash) = collapse_minor_version(&base_dash) {
+        push_unique(&mut keys, compact_dash);
     }
 
     keys
@@ -294,7 +478,7 @@ fn normalize_slug(input: &str) -> String {
     let mut prev_dash = false;
     for ch in input.chars() {
         if ch.is_ascii_alphanumeric() || ch == '.' {
-            out.push(ch);
+            out.push(ch.to_ascii_lowercase());
             prev_dash = false;
         } else if !prev_dash && !out.is_empty() {
             out.push('-');
@@ -305,6 +489,39 @@ fn normalize_slug(input: &str) -> String {
         out.pop();
     }
     out
+}
+
+fn strip_date_suffix(slug: &str) -> Option<&str> {
+    let bytes = slug.as_bytes();
+    if bytes.len() > 9 {
+        let split = bytes.len() - 9;
+        if bytes[split] == b'-'
+            && bytes[split + 1] == b'2'
+            && bytes[split + 2] == b'0'
+            && bytes[split + 1..].iter().all(u8::is_ascii_digit)
+        {
+            return Some(&slug[..split]);
+        }
+    }
+    if bytes.len() > 11 {
+        let split = bytes.len() - 11;
+        let tail = &bytes[split..];
+        if tail[0] == b'-'
+            && tail[1] == b'2'
+            && tail[2] == b'0'
+            && tail[3].is_ascii_digit()
+            && tail[4].is_ascii_digit()
+            && tail[5] == b'-'
+            && tail[6].is_ascii_digit()
+            && tail[7].is_ascii_digit()
+            && tail[8] == b'-'
+            && tail[9].is_ascii_digit()
+            && tail[10].is_ascii_digit()
+        {
+            return Some(&slug[..split]);
+        }
+    }
+    None
 }
 
 fn strip_variant_suffix(slug: &str) -> String {
@@ -320,7 +537,8 @@ fn strip_variant_suffix(slug: &str) -> String {
             .or_else(|| current.strip_suffix("-thinking"))
             .or_else(|| current.strip_suffix("-reasoning"))
             .or_else(|| current.strip_suffix("-preview"))
-            .or_else(|| current.strip_suffix("-latest"));
+            .or_else(|| current.strip_suffix("-latest"))
+            .or_else(|| strip_date_suffix(&current));
         match stripped {
             Some(next) if !next.is_empty() => current = next.to_owned(),
             _ => break,
@@ -332,15 +550,22 @@ fn strip_variant_suffix(slug: &str) -> String {
 fn collapse_minor_version(slug: &str) -> Option<String> {
     let bytes = slug.as_bytes();
     for i in 1..bytes.len().saturating_sub(1) {
-        if bytes[i] == b'.' && bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit() {
+        if (bytes[i] == b'.' || bytes[i] == b'-')
+            && bytes[i - 1].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+        {
             let mut end = i + 1;
             while end < bytes.len() && bytes[end].is_ascii_digit() {
                 end += 1;
             }
-            let mut collapsed = String::with_capacity(slug.len());
-            collapsed.push_str(&slug[..i]);
-            collapsed.push_str(&slug[end..]);
-            return Some(collapsed);
+            let minor_len = end - (i + 1);
+            let boundary_ok = end == bytes.len() || bytes[end] == b'-' || bytes[end] == b'.';
+            if minor_len <= 2 && boundary_ok {
+                let mut collapsed = String::with_capacity(slug.len());
+                collapsed.push_str(&slug[..i]);
+                collapsed.push_str(&slug[end..]);
+                return Some(collapsed);
+            }
         }
     }
     None
@@ -385,10 +610,17 @@ fn parse_models_dev_catalog(root: &Value) -> BTreeMap<String, OfficialModelPrice
     };
 
     for (provider_id, provider) in providers {
-        if PRIORITY_PROVIDERS.contains(&provider_id.as_str()) {
+        if PRIORITY_PROVIDERS.contains(&provider_id.as_str())
+            || AGGREGATOR_PROVIDERS.contains(&provider_id.as_str())
+        {
             continue;
         }
         collect_models_dev_provider(provider, &mut prices, false);
+    }
+    for provider_id in AGGREGATOR_PROVIDERS {
+        if let Some(provider) = providers.get(provider_id) {
+            collect_models_dev_provider(provider, &mut prices, true);
+        }
     }
     for provider_id in PRIORITY_PROVIDERS {
         if let Some(provider) = providers.get(provider_id) {
@@ -407,30 +639,29 @@ fn collect_models_dev_provider(
         return;
     };
     for (model_id, entry) in models {
+        if model_id.to_ascii_lowercase().contains(":free") {
+            continue;
+        }
         let Some(cost) = entry.get("cost").and_then(Value::as_object) else {
             continue;
         };
         let input = cost.get("input").and_then(Value::as_f64).unwrap_or(0.0);
         let output = cost.get("output").and_then(Value::as_f64).unwrap_or(0.0);
-        if input <= 0.0 && output <= 0.0 {
+        if input < 0.0 || output < 0.0 || (input <= 0.0 && output <= 0.0) {
             continue;
         }
         let cache_read = cost
             .get("cache_read")
             .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+            .unwrap_or(0.0)
+            .max(0.0);
         let cache_write = cost
             .get("cache_write")
             .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+            .unwrap_or(0.0)
+            .max(0.0);
         let price = OfficialModelPrice::new(input, output, cache_read, cache_write);
-        let slug = normalize_slug(
-            model_id
-                .rsplit_once('/')
-                .map(|(_, t)| t)
-                .unwrap_or(model_id),
-        )
-        .replace('.', "-");
+        let slug = canonical_catalog_slug(model_id);
         if slug.is_empty() {
             continue;
         }
@@ -481,26 +712,22 @@ async fn fetch_litellm_pricing(
             .and_then(Value::as_f64)
             .unwrap_or(0.0)
             * 1_000_000.0;
-        if input <= 0.0 && output <= 0.0 {
+        if input < 0.0 || output < 0.0 || (input <= 0.0 && output <= 0.0) {
             continue;
         }
-        let cache_read = obj
+        let cache_read = (obj
             .get("cache_read_input_token_cost")
             .and_then(Value::as_f64)
             .unwrap_or(0.0)
-            * 1_000_000.0;
-        let cache_write = obj
+            * 1_000_000.0)
+            .max(0.0);
+        let cache_write = (obj
             .get("cache_creation_input_token_cost")
             .and_then(Value::as_f64)
             .unwrap_or(0.0)
-            * 1_000_000.0;
-        let slug = normalize_slug(
-            model_id
-                .rsplit_once('/')
-                .map(|(_, t)| t)
-                .unwrap_or(model_id),
-        )
-        .replace('.', "-");
+            * 1_000_000.0)
+            .max(0.0);
+        let slug = canonical_catalog_slug(model_id);
         if slug.is_empty() {
             continue;
         }
@@ -543,12 +770,22 @@ mod tests {
                 "models": {
                     "gpt-6.3-astra": {
                         "cost": { "input": 8.0, "output": 40.0, "cache_read": 0.4, "cache_write": 10.0 }
+                    },
+                    "gpt-6-3-astra-fast": {
+                        "cost": { "input": 16.0, "output": 80.0, "cache_read": 0.8, "cache_write": 20.0 }
+                    }
+                }
+            },
+            "google": {
+                "models": {
+                    "gemini-4-neon": {
+                        "cost": { "input": 3.0, "output": 15.0, "cache_read": 0.15 }
                     }
                 }
             },
             "deepseek": {
                 "models": {
-                    "deepseek-v4-flash": {
+                    "DeepSeek-V4-Flash": {
                         "cost": { "input": 0.15, "output": 0.6, "cache_read": 0.003 }
                     }
                 }
@@ -572,18 +809,79 @@ mod tests {
             0.15
         );
         assert_eq!(
+            resolve_model_price("group/deepseek-v4-1-flash", &synced, &fallback).input_per_million,
+            0.15
+        );
+        assert_eq!(
+            resolve_model_price("agy-cli/gemini-4-neon", &synced, &fallback).input_per_million,
+            3.0
+        );
+        let fast_resolved = resolve_call_price(
+            "codex/gpt-6.3-astra",
+            "GPT 6.3 astra",
+            true,
+            &synced,
+            "models.dev",
+            &fallback,
+        );
+        assert!(fast_resolved.matched_official);
+        assert_eq!(fast_resolved.unit_price.input_per_million, 16.0);
+        let standard_resolved = resolve_call_price(
+            "codex/gpt-6.3-astra",
+            "GPT 6.3 astra",
+            false,
+            &synced,
+            "models.dev",
+            &fallback,
+        );
+        assert_eq!(standard_resolved.unit_price.input_per_million, 8.0);
+        assert_eq!(
             resolve_model_price("unknown-model", &BTreeMap::new(), &fallback),
             OfficialModelPrice::from_fallback(&fallback)
         );
     }
 
     #[test]
-    fn prefers_direct_official_providers_over_resellers() {
+    fn normalizes_mixed_case_persisted_snapshots() {
+        let mut models = BTreeMap::new();
+        models.insert(
+            "DeepSeek-V4-1-Flash".to_owned(),
+            OfficialModelPrice::new(0.15, 0.6, 0.003, 0.0),
+        );
+        let snapshot = normalize_snapshot(OfficialPricingSnapshot {
+            synced_at_ms: 1,
+            source: "models.dev".to_owned(),
+            models,
+        });
+        assert!(snapshot.models.contains_key("deepseek-v4-1-flash"));
+        assert_eq!(
+            resolve_model_price(
+                "group/deepseek-v4-1-flash",
+                &snapshot.models,
+                &TokenPricingSettings::default()
+            )
+            .input_per_million,
+            0.15
+        );
+    }
+
+    #[test]
+    fn prefers_direct_official_providers_over_aggregators_and_resellers() {
         let payload = json!({
-            "reseller": {
+            "random-reseller": {
                 "models": {
                     "example-model": {
                         "cost": { "input": 99.0, "output": 199.0 }
+                    },
+                    "agg-model": {
+                        "cost": { "input": 50.0, "output": 100.0 }
+                    }
+                }
+            },
+            "openrouter": {
+                "models": {
+                    "agg-model": {
+                        "cost": { "input": 2.0, "output": 8.0 }
                     }
                 }
             },
@@ -601,5 +899,6 @@ mod tests {
         assert_eq!(item.output_per_million, 20.0);
         assert_eq!(item.cache_read_per_million, 0.2);
         assert_eq!(item.cache_write_per_million, 5.0);
+        assert_eq!(parsed.get("agg-model").unwrap().input_per_million, 2.0);
     }
 }

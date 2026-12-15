@@ -31,8 +31,10 @@ import {
   formatExactMs,
   formatFullTime,
   formatPercent,
+  formatPricingSourceLabel,
   formatProtocolLabel,
   formatRouteLabel,
+  formatUnitPriceBrief,
   formatUsd,
   getCallStatusMeta,
   getHttpStatusVariant,
@@ -304,6 +306,9 @@ export function CallTable({
                     <div>{t("思考 Token")}: {formatInteger(tokens.reasoningTokens)}</div>
                   )}
                   <div>{t("估算费用")}: {formatUsd(tokens.totalCost, true)}</div>
+                  <div className="text-secondary">
+                    {t("计价")}: {formatUnitPriceBrief(tokens.unitPrice)} ({formatPricingSourceLabel(tokens.pricingSource)})
+                  </div>
                 </div>
               }
             >

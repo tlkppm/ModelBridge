@@ -24,7 +24,7 @@ use crate::{
     },
     local_app,
     model::{OfficialModelPrice, OfficialPricingCatalog},
-    store::{Store, TokenPricingSettings},
+    store::Store,
     Error, Result,
 };
 
@@ -452,31 +452,34 @@ pub async fn collect_model_usage_breakdown(
     let mut raw_items = Vec::with_capacity(rows.len());
 
     for row in rows {
-        let price = resolve_row_price(pricing_catalog, &row.model_id, &row.model_label, &fallback);
-        let fresh_input =
-            (row.input_tokens - row.cache_read_tokens - row.cache_write_tokens).max(0);
+        let price = pricing_catalog
+            .resolve_call(&row.model_id, &row.model_label, false, &fallback)
+            .unit_price;
+        let fresh_input = row.fresh_input_tokens.max(0);
+        let prompt_tokens =
+            fresh_input + row.cache_read_tokens.max(0) + row.cache_write_tokens.max(0);
         let cost_usd = price.estimate_cost_usd(
             fresh_input,
             row.output_tokens,
             row.cache_read_tokens,
             row.cache_write_tokens,
         );
-        let row_tokens = row.input_tokens.max(0) + row.output_tokens.max(0);
+        let row_tokens = prompt_tokens + row.output_tokens.max(0);
         total_calls += row.call_count;
         total_tokens += row_tokens;
         total_cost_usd += cost_usd;
-        raw_items.push((row, row_tokens, cost_usd, price));
+        raw_items.push((row, prompt_tokens, row_tokens, cost_usd, price));
     }
 
     raw_items.sort_by(|a, b| {
-        b.2.partial_cmp(&a.2)
+        b.3.partial_cmp(&a.3)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
     });
 
     let models = raw_items
         .into_iter()
-        .map(|(row, row_tokens, cost_usd, unit_price)| {
+        .map(|(row, prompt_tokens, row_tokens, cost_usd, unit_price)| {
             let share_percent = if total_cost_usd > 0.0 {
                 (cost_usd / total_cost_usd * 100.0).clamp(0.0, 100.0)
             } else if total_tokens > 0 {
@@ -488,7 +491,7 @@ pub async fn collect_model_usage_breakdown(
                 model: row.model_label,
                 model_id: row.model_id,
                 calls: row.call_count,
-                input_tokens: row.input_tokens,
+                input_tokens: prompt_tokens,
                 output_tokens: row.output_tokens,
                 cache_read_tokens: row.cache_read_tokens,
                 cache_write_tokens: row.cache_write_tokens,
@@ -508,21 +511,6 @@ pub async fn collect_model_usage_breakdown(
         total_cost_usd: (total_cost_usd * 100.0).round() / 100.0,
         models,
     })
-}
-
-fn resolve_row_price(
-    catalog: &OfficialPricingCatalog,
-    model_id: &str,
-    model_label: &str,
-    fallback: &TokenPricingSettings,
-) -> OfficialModelPrice {
-    if !model_id.trim().is_empty() {
-        let by_id = catalog.resolve(model_id, fallback);
-        if by_id != OfficialModelPrice::from_fallback(fallback) {
-            return by_id;
-        }
-    }
-    catalog.resolve(model_label, fallback)
 }
 
 fn build_local_plan_info() -> GetPlanInfoResponse {
@@ -651,23 +639,26 @@ async fn build_local_aggregated_usage(
     let mut aggregations = Vec::with_capacity(rows.len());
 
     for row in rows {
-        let price = resolve_row_price(pricing_catalog, &row.model_id, &row.model_label, &fallback);
-        let fresh_input =
-            (row.input_tokens - row.cache_read_tokens - row.cache_write_tokens).max(0);
+        let price = pricing_catalog
+            .resolve_call(&row.model_id, &row.model_label, false, &fallback)
+            .unit_price;
+        let fresh_input = row.fresh_input_tokens.max(0);
+        let prompt_tokens =
+            fresh_input + row.cache_read_tokens.max(0) + row.cache_write_tokens.max(0);
         let cents = price.estimate_cost_cents(
             fresh_input,
             row.output_tokens,
             row.cache_read_tokens,
             row.cache_write_tokens,
         );
-        total_input += row.input_tokens;
+        total_input += prompt_tokens;
         total_output += row.output_tokens;
         total_cache_read += row.cache_read_tokens;
         total_cache_write += row.cache_write_tokens;
         total_cost_cents += cents;
         aggregations.push(ModelUsageAggregation {
             model_intent: row.model_label,
-            input_tokens: row.input_tokens,
+            input_tokens: prompt_tokens,
             output_tokens: row.output_tokens,
             cache_write_tokens: row.cache_write_tokens,
             cache_read_tokens: row.cache_read_tokens,
@@ -710,9 +701,12 @@ async fn build_local_daily_spend(
         if !categories.contains(&row.category) {
             categories.push(row.category.clone());
         }
-        let price = resolve_row_price(pricing_catalog, &row.model_id, &row.category, &fallback);
-        let fresh_input =
-            (row.input_tokens - row.cache_read_tokens - row.cache_write_tokens).max(0);
+        let price = pricing_catalog
+            .resolve_call(&row.model_id, &row.category, false, &fallback)
+            .unit_price;
+        let fresh_input = row.fresh_input_tokens.max(0);
+        let prompt_tokens =
+            fresh_input + row.cache_read_tokens.max(0) + row.cache_write_tokens.max(0);
         let cents = price
             .estimate_cost_cents(
                 fresh_input,
@@ -725,7 +719,7 @@ async fn build_local_daily_spend(
             day: row.day_start_ms,
             category: row.category,
             spend_cents: cents,
-            total_tokens: row.input_tokens + row.output_tokens,
+            total_tokens: prompt_tokens + row.output_tokens.max(0),
         });
     }
 
