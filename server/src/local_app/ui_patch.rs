@@ -16,10 +16,16 @@ use sha2::{Digest, Sha256};
 
 use crate::{config::managed_data_dir, Error, Result};
 
-const PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V3__";
-const LEGACY_PATCH_MARKERS: [&str; 2] = ["__PRISMGATE_UI_PATCH_V2__", "__PRISMGATE_UI_PATCH_V1__"];
+const PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V4__";
+const LEGACY_PATCH_MARKERS: [&str; 3] = [
+    "__PRISMGATE_UI_PATCH_V3__",
+    "__PRISMGATE_UI_PATCH_V2__",
+    "__PRISMGATE_UI_PATCH_V1__",
+];
 const WORKBENCH_REL_PATH: &str = "out/vs/workbench/workbench.desktop.main.js";
 const GLASS_WORKBENCH_REL_PATH: &str = "out/vs/workbench/workbench.glass.main.js";
+const AGENT_HOST_DAEMON_REL_PATH: &str =
+    "extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs";
 const PRODUCT_JSON_NAME: &str = "product.json";
 const CHECKSUM_KEY: &str = "vs/workbench/workbench.desktop.main.js";
 const MANIFEST_NAME: &str = "manifest.json";
@@ -112,6 +118,11 @@ struct MoltenRegexes {
     about_preload: Regex,
     about_update: Regex,
     global_update: Regex,
+}
+
+struct DaemonRegexes {
+    bg_completion_context: Regex,
+    missing_image_blob: Regex,
 }
 
 fn workbench_regexes() -> &'static WorkbenchRegexes {
@@ -222,6 +233,23 @@ fn molten_regexes() -> &'static MoltenRegexes {
     })
 }
 
+fn daemon_regexes() -> &'static DaemonRegexes {
+    static RE: OnceLock<DaemonRegexes> = OnceLock::new();
+    RE.get_or_init(|| {
+        const ID: &str = r"[A-Za-z_$][A-Za-z0-9_$]*";
+        DaemonRegexes {
+            bg_completion_context: Regex::new(&format!(
+                r#"selectedContext\s*:\s*(?P<src>{ID})\s*\?\.\s*selectedContext\s*\?\s*(?P<fn>{ID})\s*\(\s*(?P<src2>{ID})\s*\.\s*selectedContext\s*,\s*(?P<cap>{ID})\s*\.\s*UNSAFE_ALWAYS_ALLOWED\s*\)\s*:\s*new\s+(?P<cls>{ID})\s*,\s*mode\s*:\s*(?P<mode>{ID})\s*,\s*isSimulatedMsg\s*:\s*true\s*,\s*simulatedMsgReason\s*:\s*(?P<reason>{ID})\s*\.\s*BACKGROUND_TASK_COMPLETION"#
+            ))
+            .expect("valid bg_completion_context regex"),
+            missing_image_blob: Regex::new(&format!(
+                r#"else\s+if\s*\(\s*(?P<img>{ID})\s*\.\s*dataOrBlobId\s*\?\.\s*case\s*===\s*"blobId"\s*\)\s*\{{\s*if\s*\(\s*(?P<bid>{ID})\s*=\s*(?P<img2>{ID})\s*\.\s*dataOrBlobId\s*\.\s*value\s*,\s*(?P<data>{ID})\s*=\s*await\s+(?P<store>{ID})\s*\.\s*getBlob\s*\(\s*(?P<ctx>{ID})\s*,\s*(?P<bid2>{ID})\s*\)\s*,\s*!\s*(?P<data2>{ID})\s*\)\s*throw\s+new\s+Error\s*\(\s*"Image not found"\s*\)\s*;\s*(?P<proc>{ID})\s*=\s*(?P<img3>{ID})\s*\}}"#
+            ))
+            .expect("valid missing_image_blob regex"),
+        }
+    })
+}
+
 pub fn ensure_applied(backend_addr: SocketAddr) -> Result<Option<UiPatchOutcome>> {
     let _guard = patch_io_lock()
         .lock()
@@ -299,22 +327,22 @@ fn has_any_marker(text: &str) -> bool {
             .any(|marker| text.contains(marker))
 }
 
-fn file_tail_contains(path: &Path, needle: &str) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
+fn read_file_tail(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
     let start = meta.len().saturating_sub(TAIL_SCAN_BYTES);
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return false;
-    }
+    file.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::new();
-    if file.read_to_end(&mut buf).is_err() {
-        return false;
-    }
-    String::from_utf8_lossy(&buf).contains(needle)
+    file.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn file_tail_contains(path: &Path, needle: &str) -> bool {
+    read_file_tail(path).is_some_and(|tail| tail.contains(needle))
+}
+
+fn file_has_any_marker(path: &Path) -> bool {
+    read_file_tail(path).is_some_and(|tail| has_any_marker(&tail))
 }
 
 fn extract_product_meta(product_json: &str) -> ProductMeta {
@@ -371,6 +399,11 @@ fn needs_reapply_with_backup(app_dir: &Path, backup_root: &Path, api_base: &str)
 
     let glass_path = app_dir.join(GLASS_WORKBENCH_REL_PATH);
     if glass_path.is_file() && !file_tail_contains(&glass_path, PATCH_MARKER) {
+        return Ok(true);
+    }
+
+    let daemon_path = app_dir.join(AGENT_HOST_DAEMON_REL_PATH);
+    if daemon_path.is_file() && !file_tail_contains(&daemon_path, PATCH_MARKER) {
         return Ok(true);
     }
 
@@ -553,6 +586,22 @@ fn apply_to_app_dir_with_backup(
         }
     }
 
+    if let Some((pristine_daemon, _)) =
+        read_pristine_and_ensure_backup(app_dir, backup_root, AGENT_HOST_DAEMON_REL_PATH)?
+    {
+        let (patched_daemon, daemon_report) = apply_agent_host_daemon_patch(&pristine_daemon);
+        log_patch_report(
+            "agent-host-daemon",
+            AGENT_HOST_DAEMON_REL_PATH,
+            &daemon_report,
+        );
+        if daemon_report.matched_count() > 0 {
+            write_if_changed(&app_dir.join(AGENT_HOST_DAEMON_REL_PATH), &patched_daemon)?;
+            manifest_files.insert(AGENT_HOST_DAEMON_REL_PATH.to_owned());
+            total_hooks += daemon_report.matched_count();
+        }
+    }
+
     for html_rel in [MOLTEN_INDEX_HTML_REL, MOLTEN_POPOUT_HTML_REL] {
         if let Some((pristine_html, _)) =
             read_pristine_and_ensure_backup(app_dir, backup_root, html_rel)?
@@ -679,8 +728,7 @@ fn restore_app_dir_with_backup(app_dir: &Path, backup_root: &Path) -> Result<boo
         if !backup_path.is_file() || !target_path.is_file() {
             continue;
         }
-        let current = fs::read_to_string(&target_path).unwrap_or_default();
-        if has_any_marker(&current) {
+        if file_has_any_marker(&target_path) {
             fs::copy(&backup_path, &target_path)?;
             restored_any = true;
             if rel_path == WORKBENCH_REL_PATH {
@@ -1205,6 +1253,103 @@ fn apply_molten_startup_shared_patch(source: &str, api_base: &str) -> (String, P
         patched.push_str(&build_molten_update_snippet(api_base));
     }
     (patched, report)
+}
+
+fn apply_agent_host_daemon_patch(source: &str) -> (String, PatchReport) {
+    let re = daemon_regexes();
+    let mut patched = source.to_owned();
+    let mut report = PatchReport::default();
+
+    let bg_ok = replace_unique(&mut patched, &re.bg_completion_context, |caps| {
+        let src = caps.name("src")?.as_str();
+        if caps.name("src2")?.as_str() != src {
+            return None;
+        }
+        let fn_name = caps.name("fn")?.as_str();
+        let cap = caps.name("cap")?.as_str();
+        let cls = caps.name("cls")?.as_str();
+        let mode = caps.name("mode")?.as_str();
+        let reason = caps.name("reason")?.as_str();
+        Some(format!(
+            r#"selectedContext:{src}?.selectedContext?globalThis.__prismGateDaemonSanitizeBgContext({fn_name}({src}.selectedContext,{cap}.UNSAFE_ALWAYS_ALLOWED)):new {cls},mode:{mode},isSimulatedMsg:true,simulatedMsgReason:{reason}.BACKGROUND_TASK_COMPLETION"#
+        ))
+    })
+    .is_some();
+    report.record("daemon_bg_completion_context", bg_ok);
+
+    let img_ok = replace_unique(&mut patched, &re.missing_image_blob, |caps| {
+        let img = caps.name("img")?.as_str();
+        if caps.name("img2")?.as_str() != img || caps.name("img3")?.as_str() != img {
+            return None;
+        }
+        let bid = caps.name("bid")?.as_str();
+        if caps.name("bid2")?.as_str() != bid {
+            return None;
+        }
+        let data = caps.name("data")?.as_str();
+        if caps.name("data2")?.as_str() != data {
+            return None;
+        }
+        let store = caps.name("store")?.as_str();
+        let ctx = caps.name("ctx")?.as_str();
+        let proc_var = caps.name("proc")?.as_str();
+        Some(format!(
+            r#"else if({img}.dataOrBlobId?.case==="blobId"){{if({bid}={img}.dataOrBlobId.value,{data}=await {store}.getBlob({ctx},{bid}),!{data}){data}=await globalThis.__prismGateDaemonRecoverImage({img},{bid},{store},{ctx});if(!{data})return{{selectedImage:void 0,imgData:void 0,mimeType:"image/png",imageFilePath:void 0}};{proc_var}={img}}}"#
+        ))
+    })
+    .is_some();
+    report.record("daemon_missing_image_blob", img_ok);
+
+    if report.matched_count() > 0 {
+        let insert_at = if patched.starts_with("#!") {
+            patched.find('\n').map_or(0, |idx| idx + 1)
+        } else {
+            0
+        };
+        patched.insert_str(insert_at, &build_daemon_runtime_snippet());
+        patched.push_str(&build_daemon_tail_marker());
+    }
+    (patched, report)
+}
+
+fn build_daemon_runtime_snippet() -> String {
+    let marker_json = serde_json::to_string(PATCH_MARKER).expect("valid JSON string");
+    let template = r#"(()=>{
+const __PG_MARKER=__MARKER__;
+if(globalThis.__prismGateDaemonPatchLoaded===__PG_MARKER)return;
+globalThis.__prismGateDaemonPatchLoaded=__PG_MARKER;
+const __pgFsPromises=(()=>{try{return typeof require==="function"?require("node:fs/promises"):null}catch{return null}})();
+globalThis.__prismGateDaemonSanitizeBgContext=function(sc){
+if(sc&&typeof sc==="object"){
+if(Array.isArray(sc.selectedImages))sc.selectedImages=[];
+if(Array.isArray(sc.selectedVideos))sc.selectedVideos=[];
+if(Array.isArray(sc.selectedDocuments))sc.selectedDocuments=[];
+}
+return sc;
+};
+globalThis.__prismGateDaemonRecoverImage=async function(selectedImg,imgBlobId,blobStore,ctx){
+try{
+const p=selectedImg&&typeof selectedImg.path==="string"?selectedImg.path.trim():"";
+if(!p||!__pgFsPromises)return void 0;
+const buf=await __pgFsPromises.readFile(p);
+if(!buf||buf.byteLength===0)return void 0;
+const bytes=new Uint8Array(buf);
+try{
+if(blobStore&&typeof blobStore.setBlobLocallyOnly==="function"&&imgBlobId&&imgBlobId.byteLength>0){
+await blobStore.setBlobLocallyOnly(ctx,imgBlobId,bytes);
+}
+}catch{}
+return bytes;
+}catch{return void 0}
+};
+})();
+"#;
+    template.replace("__MARKER__", &marker_json)
+}
+
+fn build_daemon_tail_marker() -> String {
+    let marker_json = serde_json::to_string(PATCH_MARKER).expect("valid JSON string");
+    format!("\nglobalThis.__prismGateDaemonPatchMarker={marker_json};\n")
 }
 
 fn update_product_checksum(product_json: &str, workbench_bytes: &[u8]) -> Result<(String, String)> {
@@ -2074,6 +2219,32 @@ mod tests {
     }
 
     #[test]
+    fn patches_agent_host_daemon_background_completion_and_missing_image_recovery() {
+        let daemon_src = concat!(
+            "#!/usr/bin/env node\n",
+            "let syntheticUserMessage=new UserMessage({text:completionMessage,messageId,",
+            "selectedContext:srcMsg?.selectedContext?unredactCtx(srcMsg.selectedContext,PrivCap.UNSAFE_ALWAYS_ALLOWED):new SelCtx,",
+            "mode:nextMode,isSimulatedMsg:true,simulatedMsgReason:SimReason.BACKGROUND_TASK_COMPLETION});\n",
+            "async function f(ctx,blobStore,selectedImg){let imgBlobId,imgData,processedSelectedImage;",
+            "if(selectedImg.dataOrBlobId?.case===\"data\"){}else if(selectedImg.dataOrBlobId?.case===\"blobId\"){",
+            "if(imgBlobId=selectedImg.dataOrBlobId.value,imgData=await blobStore.\n",
+            "getBlob(ctx,imgBlobId),!imgData)throw new Error(\"Image not found\");processedSelectedImage=selectedImg}",
+            "return{selectedImage:processedSelectedImage,imgData};}\n"
+        );
+        let (patched, report) = apply_agent_host_daemon_patch(daemon_src);
+        assert_eq!(report.matched_count(), 2, "{:?}", report.missed);
+        assert!(patched.starts_with("#!/usr/bin/env node\n"));
+        assert!(patched.contains("__prismGateDaemonSanitizeBgContext(unredactCtx(srcMsg.selectedContext,PrivCap.UNSAFE_ALWAYS_ALLOWED))"));
+        assert!(patched.contains(
+            "globalThis.__prismGateDaemonRecoverImage(selectedImg,imgBlobId,blobStore,ctx)"
+        ));
+        assert!(!patched.contains(r#"throw new Error("Image not found")"#));
+        assert!(patched.ends_with(&format!(
+            "globalThis.__prismGateDaemonPatchMarker=\"{PATCH_MARKER}\";\n"
+        )));
+    }
+
+    #[test]
     fn refreshes_product_backup_and_reapplies_after_cursor_upgrade() {
         let dir = tempfile::tempdir().unwrap();
         let app_dir = dir.path().join("app");
@@ -2140,6 +2311,7 @@ mod tests {
         let mut to_copy = vec![
             WORKBENCH_REL_PATH.to_owned(),
             GLASS_WORKBENCH_REL_PATH.to_owned(),
+            AGENT_HOST_DAEMON_REL_PATH.to_owned(),
             PRODUCT_JSON_NAME.to_owned(),
             MOLTEN_INDEX_HTML_REL.to_owned(),
             MOLTEN_POPOUT_HTML_REL.to_owned(),
@@ -2168,14 +2340,14 @@ mod tests {
         let api_base = "http://127.0.0.1:61017/__byok-api__";
         assert!(needs_reapply_with_backup(&copy_dir, &backup_root, api_base).unwrap());
         let outcome = apply_to_app_dir_with_backup(&copy_dir, &backup_root, api_base).unwrap();
-        assert_eq!(outcome.applied_hooks, 28);
+        assert_eq!(outcome.applied_hooks, 30);
         assert!(!needs_reapply_with_backup(&copy_dir, &backup_root, api_base).unwrap());
 
         if let Ok(dump_raw) = std::env::var("PRISMGATE_VERIFY_DUMP_DIR") {
             let dump_dir = PathBuf::from(dump_raw);
             fs::create_dir_all(&dump_dir).unwrap();
             for rel in &to_copy {
-                if rel.ends_with(".js") {
+                if rel.ends_with(".js") || rel.ends_with(".cjs") {
                     let src_patched = copy_dir.join(rel);
                     if src_patched.is_file() {
                         let name = rel.replace('/', "_");

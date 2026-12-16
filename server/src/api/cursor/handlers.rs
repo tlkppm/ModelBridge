@@ -112,6 +112,7 @@ fn router_with_proxy_and_services(
     let web_cache = registry.web_cache().router();
     let free_entitlements = FreeEntitlementCache::default();
     Router::new()
+        .route("/favicon.ico", get(health))
         .route("/__byok-api__/healthz", get(health))
         .route("/agent.v1.AgentService/RunSSE", post(run_sse_handler))
         .route(
@@ -247,6 +248,62 @@ fn router_with_proxy_and_services(
         .route(
             "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam",
             post(account::get_team_admin_settings),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamPrivacyModeForced",
+            post(account::get_team_privacy_mode_forced),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamRules",
+            post(account::get_team_rules),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamRepos",
+            post(account::get_team_repos),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam",
+            post(account::get_team_repos),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamHooks",
+            post(account::get_team_hooks),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetDirectoryGroups",
+            post(account::get_team_empty_by_tag1),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamGroups",
+            post(account::get_team_empty_by_tag1),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamPluginPopularity",
+            post(account::get_team_empty_by_tag1),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamPinnedMarketplacePlugins",
+            post(account::get_team_empty_by_tag1),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamPluginPrimitiveUsage",
+            post(account::get_team_empty_by_tag1),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamXaiDataRetention",
+            post(account::get_team_empty_by_tag1),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamOriginDisabled",
+            post(account::get_team_empty_by_tag1),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/GetTeamHasValidPaymentMethod",
+            post(account::get_team_has_valid_payment_method),
+        )
+        .route(
+            "/aiserver.v1.DashboardService/ListTeamAvailableMarketplacePlugins",
+            post(account::get_team_empty_by_tag1),
         )
         .route(
             "/aiserver.v1.DashboardService/GetUserProfile",

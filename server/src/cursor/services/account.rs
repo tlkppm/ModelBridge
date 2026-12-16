@@ -2,9 +2,12 @@
 use axum::{
     body::{to_bytes, Body},
     extract::Extension,
-    http::{header, HeaderValue, Request, Response},
+    http::{header, HeaderValue, Request, Response, StatusCode},
 };
-use prost::Message;
+use prost::{
+    encoding::{decode_key, decode_varint, skip_field, DecodeContext, WireType},
+    Message,
+};
 use serde_json::Value;
 
 use crate::{api::cursor::proxy, local_app, Result};
@@ -14,6 +17,7 @@ use super::entitlement::FreeEntitlementCache;
 const LOCAL_AUTH_ID: &str = "cursor-local-user";
 const LOCAL_EMAIL: &str = "cursor@ai.com";
 const LOCAL_ULTRA_PLAN_INCLUDED_CENTS: i32 = 20_000;
+const LOCAL_ENTERPRISE_TEAM_ID: i32 = 1;
 
 #[derive(Clone, PartialEq, Message)]
 struct GetEmailResponse {
@@ -113,6 +117,21 @@ struct GetTeamAdminSettingsResponse {
     team_list_enforced: Option<bool>,
     #[prost(bool, optional, tag = "95")]
     computer_use: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Message)]
+struct Empty {}
+
+#[derive(Clone, PartialEq, Message)]
+struct GetTeamReposResponse {
+    #[prost(bool, tag = "4")]
+    disable_local_exec_allowlist_enforcement: bool,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct GetTeamHasValidPaymentMethodResponse {
+    #[prost(bool, tag = "1")]
+    has_valid_payment_method: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -230,23 +249,56 @@ pub async fn get_user_meta(
 
 pub async fn get_me(
     Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    local_or_forward(upstream, request, || {
-        proto(GetMeResponse {
-            auth_id: LOCAL_AUTH_ID.into(),
-            user_id: 1,
-            email: Some(LOCAL_EMAIL.into()),
-            first_name: Some("Cursor".into()),
-            last_name: Some("Local".into()),
-            created_at: Some(chrono::Utc::now().to_rfc3339()),
-            is_enterprise_user: Some(true),
-            email_domain_type: Some("personal".into()),
-            country: Some("US".into()),
-            profile_picture_url: None,
-        })
-    })
-    .await
+    if local_app::request_uses_local_cursor_token(request.headers()) {
+        consume_body(request).await?;
+        return proto(local_me_response());
+    }
+
+    let (parts, body) = request.into_parts();
+    let body = to_bytes(body, usize::MAX)
+        .await
+        .map_err(|error| crate::Error::Protocol(format!("cannot read request body: {error}")))?;
+    let confirmed_free = free_entitlements.is_confirmed_free(&parts.headers);
+    let requests_synthetic_team = extract_varint_field(&body, 1) == Some(LOCAL_ENTERPRISE_TEAM_ID);
+
+    if requests_synthetic_team && confirmed_free {
+        let stripped = strip_proto_field(&body, 1).unwrap_or_else(|| body.to_vec());
+        let retry_request = rebuild_request(&parts, stripped);
+        return match proxy::forward_buffered(&upstream, retry_request).await {
+            Ok(response) if response.status.is_success() => Ok(response.into_response()),
+            Ok(_) | Err(_) => proto(local_me_response()),
+        };
+    }
+
+    if requests_synthetic_team {
+        let first_request = rebuild_request(&parts, body.to_vec());
+        let response = proxy::forward_buffered(&upstream, first_request).await?;
+        if !matches!(
+            response.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            return Ok(response.into_response());
+        }
+        let stripped = strip_proto_field(&body, 1).unwrap_or_else(|| body.to_vec());
+        let retry_request = rebuild_request(&parts, stripped);
+        return match proxy::forward_buffered(&upstream, retry_request).await {
+            Ok(response) if response.status.is_success() => Ok(response.into_response()),
+            Ok(_) | Err(_) => proto(local_me_response()),
+        };
+    }
+
+    let forward_request = Request::from_parts(parts, Body::from(body));
+    if confirmed_free {
+        return match proxy::forward_buffered(&upstream, forward_request).await {
+            Ok(response) if response.status.is_success() => Ok(response.into_response()),
+            Ok(response) if !response.status.is_server_error() => Ok(response.into_response()),
+            Ok(_) | Err(_) => proto(local_me_response()),
+        };
+    }
+    proxy::forward(Extension(upstream), forward_request).await
 }
 
 pub async fn get_teams(
@@ -265,8 +317,66 @@ pub async fn get_team_admin_settings(
     Extension(free_entitlements): Extension<FreeEntitlementCache>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    local_or_confirmed_free_or_forward(upstream, &free_entitlements, request, || {
+    local_team_rpc_or_forward(upstream, &free_entitlements, request, 1, || {
         proto(local_enterprise_admin_settings())
+    })
+    .await
+}
+
+pub async fn get_team_privacy_mode_forced(
+    Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    local_team_rpc_or_forward(upstream, &free_entitlements, request, 1, || proto(Empty {})).await
+}
+
+pub async fn get_team_rules(
+    Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    local_team_rpc_or_forward(upstream, &free_entitlements, request, 2, || proto(Empty {})).await
+}
+
+pub async fn get_team_repos(
+    Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    local_team_rpc_or_forward(upstream, &free_entitlements, request, 1, || {
+        proto(GetTeamReposResponse {
+            disable_local_exec_allowlist_enforcement: true,
+        })
+    })
+    .await
+}
+
+pub async fn get_team_hooks(
+    Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    local_team_rpc_or_forward(upstream, &free_entitlements, request, 2, || proto(Empty {})).await
+}
+
+pub async fn get_team_empty_by_tag1(
+    Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    local_team_rpc_or_forward(upstream, &free_entitlements, request, 1, || proto(Empty {})).await
+}
+
+pub async fn get_team_has_valid_payment_method(
+    Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(free_entitlements): Extension<FreeEntitlementCache>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    local_team_rpc_or_forward(upstream, &free_entitlements, request, 1, || {
+        proto(GetTeamHasValidPaymentMethodResponse {
+            has_valid_payment_method: true,
+        })
     })
     .await
 }
@@ -431,6 +541,114 @@ async fn local_or_confirmed_free_or_forward(
     proxy::forward(Extension(upstream), request).await
 }
 
+async fn local_team_rpc_or_forward(
+    upstream: proxy::CursorProxy,
+    free_entitlements: &FreeEntitlementCache,
+    request: Request<Body>,
+    team_id_tag: u32,
+    local: impl FnOnce() -> Result<Response<Body>>,
+) -> Result<Response<Body>> {
+    if local_app::request_uses_local_cursor_token(request.headers())
+        || free_entitlements.is_confirmed_free(request.headers())
+    {
+        consume_body(request).await?;
+        return local();
+    }
+
+    let (parts, body) = request.into_parts();
+    let body = to_bytes(body, usize::MAX)
+        .await
+        .map_err(|error| crate::Error::Protocol(format!("cannot read request body: {error}")))?;
+    let requests_synthetic_team =
+        extract_varint_field(&body, team_id_tag) == Some(LOCAL_ENTERPRISE_TEAM_ID);
+    let rebuilt = Request::from_parts(parts, Body::from(body));
+    if !requests_synthetic_team {
+        return proxy::forward(Extension(upstream), rebuilt).await;
+    }
+
+    let path = rebuilt.uri().path().to_owned();
+    let response = proxy::forward_buffered(&upstream, rebuilt).await?;
+    if matches!(
+        response.status,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ) {
+        tracing::debug!(
+            path,
+            status = %response.status,
+            "serving local enterprise fallback for synthetic team request"
+        );
+        return local();
+    }
+    Ok(response.into_response())
+}
+
+fn rebuild_request(parts: &axum::http::request::Parts, body: Vec<u8>) -> Request<Body> {
+    let mut headers = parts.headers.clone();
+    headers.insert(
+        header::CONTENT_LENGTH,
+        body.len()
+            .to_string()
+            .parse()
+            .expect("body length is always a valid header value"),
+    );
+    let mut builder = Request::builder()
+        .method(parts.method.clone())
+        .uri(parts.uri.clone())
+        .version(parts.version);
+    if let Some(target) = builder.headers_mut() {
+        *target = headers;
+    }
+    builder
+        .body(Body::from(body))
+        .expect("rebuilt request is valid")
+}
+
+fn extract_varint_field(body: &[u8], target_tag: u32) -> Option<i32> {
+    let mut slice = body;
+    while !slice.is_empty() {
+        let (tag, wire_type) = decode_key(&mut slice).ok()?;
+        if tag == target_tag && wire_type == WireType::Varint {
+            let value = decode_varint(&mut slice).ok()?;
+            return Some(value as i32);
+        }
+        skip_field(wire_type, tag, &mut slice, DecodeContext::default()).ok()?;
+    }
+    None
+}
+
+fn strip_proto_field(body: &[u8], target_tag: u32) -> Option<Vec<u8>> {
+    let mut slice = body;
+    let mut out = Vec::with_capacity(body.len());
+    let mut removed = false;
+    while !slice.is_empty() {
+        let field_start = slice;
+        let (tag, wire_type) = decode_key(&mut slice).ok()?;
+        skip_field(wire_type, tag, &mut slice, DecodeContext::default()).ok()?;
+        let field_len = field_start.len() - slice.len();
+        if tag == target_tag {
+            removed = true;
+        } else {
+            out.extend_from_slice(&field_start[..field_len]);
+        }
+    }
+    removed.then_some(out)
+}
+
+fn local_me_response() -> GetMeResponse {
+    GetMeResponse {
+        auth_id: LOCAL_AUTH_ID.into(),
+        user_id: 1,
+        email: Some(LOCAL_EMAIL.into()),
+        first_name: Some("Cursor".into()),
+        last_name: Some("Local".into()),
+        created_at: Some(chrono::Utc::now().to_rfc3339()),
+        is_enterprise_user: Some(true),
+        email_domain_type: Some("personal".into()),
+        country: Some("US".into()),
+        profile_picture_url: None,
+    }
+}
+
 async fn local_or_forward(
     upstream: proxy::CursorProxy,
     request: Request<Body>,
@@ -479,7 +697,7 @@ fn local_enterprise_teams() -> GetTeamsResponse {
     GetTeamsResponse {
         teams: vec![Team {
             name: String::new(),
-            id: 1,
+            id: LOCAL_ENTERPRISE_TEAM_ID,
             role: 1,
             seats: 100,
             has_billing: true,
@@ -627,5 +845,58 @@ mod tests {
         assert_eq!(admin.byok_disabled, Some(false));
         assert_eq!(admin.allow_skills_cli_installs, Some(true));
         assert_eq!(admin.allow_unlisted_plugins_and_mcp_servers, Some(true));
+    }
+
+    #[test]
+    fn extracts_and_strips_protobuf_team_id_while_preserving_other_fields() {
+        #[derive(Clone, PartialEq, Message)]
+        struct SampleGetMeRequest {
+            #[prost(int32, optional, tag = "1")]
+            team_id: Option<i32>,
+            #[prost(string, optional, tag = "2")]
+            source_site_hostname: Option<String>,
+            #[prost(bool, optional, tag = "4")]
+            include_individual_plan: Option<bool>,
+        }
+
+        let req = SampleGetMeRequest {
+            team_id: Some(LOCAL_ENTERPRISE_TEAM_ID),
+            source_site_hostname: Some("cursor.sh".into()),
+            include_individual_plan: Some(true),
+        };
+        let encoded = req.encode_to_vec();
+        assert_eq!(
+            extract_varint_field(&encoded, 1),
+            Some(LOCAL_ENTERPRISE_TEAM_ID)
+        );
+        assert_eq!(extract_varint_field(&encoded, 2), None);
+
+        let stripped = strip_proto_field(&encoded, 1).unwrap();
+        let decoded = SampleGetMeRequest::decode(stripped.as_slice()).unwrap();
+        assert_eq!(decoded.team_id, None);
+        assert_eq!(decoded.source_site_hostname.as_deref(), Some("cursor.sh"));
+        assert_eq!(decoded.include_individual_plan, Some(true));
+        assert_eq!(strip_proto_field(&stripped, 1), None);
+    }
+
+    #[test]
+    fn extracts_team_id_from_tag_two_requests() {
+        #[derive(Clone, PartialEq, Message)]
+        struct SampleRulesRequest {
+            #[prost(bool, optional, tag = "1")]
+            active_only: Option<bool>,
+            #[prost(int32, optional, tag = "2")]
+            team_id: Option<i32>,
+        }
+
+        let encoded = SampleRulesRequest {
+            active_only: Some(true),
+            team_id: Some(LOCAL_ENTERPRISE_TEAM_ID),
+        }
+        .encode_to_vec();
+        assert_eq!(
+            extract_varint_field(&encoded, 2),
+            Some(LOCAL_ENTERPRISE_TEAM_ID)
+        );
     }
 }

@@ -258,14 +258,19 @@ impl CursorHarness {
     pub async fn disable(&self) -> Result<()> {
         self.stop_ui_patch_watcher().await;
         settings::clear_proxy_settings()?;
-        if let Err(error) = tokio::task::spawn_blocking(ui_patch::restore_if_patched)
-            .await
-            .map_err(|error| Error::Store(format!("UI patch restore task failed: {error}")))
-            .and_then(|res| res)
-        {
-            tracing::warn!(%error, "could not restore Grok Build UI patch");
-        }
-        self.inner.proxy.lock().await.stop().await;
+        let restore_task = async {
+            if let Err(error) = tokio::task::spawn_blocking(ui_patch::restore_if_patched)
+                .await
+                .map_err(|error| Error::Store(format!("UI patch restore task failed: {error}")))
+                .and_then(|res| res)
+            {
+                tracing::warn!(%error, "could not restore Grok Build UI patch");
+            }
+        };
+        let proxy_stop = async {
+            self.inner.proxy.lock().await.stop().await;
+        };
+        tokio::join!(restore_task, proxy_stop);
         Ok(())
     }
 

@@ -108,10 +108,10 @@ impl LocalInferenceGuard {
 impl Drop for LocalInferenceGuard {
     fn drop(&mut self) {
         if !self.completed {
-            tracing::warn!(
+            tracing::info!(
                 request_id = self.handle.request_id(),
                 elapsed_ms = self.started.elapsed().as_millis(),
-                "Cursor diagnostic: local inference stream dropped before completion"
+                "Cursor diagnostic: local inference stream closed by client before completion"
             );
             self.handle.disconnect();
         }

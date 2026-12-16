@@ -637,3 +637,225 @@ async fn run_sse_registers_complete_parent_headers_on_local_transport() {
     drop(response);
     registry.shutdown().await;
 }
+
+#[tokio::test]
+async fn favicon_is_served_locally_without_upstream_forwarding() {
+    use tower::ServiceExt;
+
+    let (registry, mut upstream) = setup().await;
+    let knowledge = knowledge::KnowledgeService::managed().unwrap();
+    let app = router_with_proxy(registry.clone(), upstream.proxy.clone(), knowledge);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/favicon.ico")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(upstream.requests.try_recv().is_err());
+    registry.shutdown().await;
+}
+
+#[tokio::test]
+async fn synthetic_team_rpcs_and_get_me_avoid_401_for_free_and_cold_cache_accounts() {
+    use tower::ServiceExt;
+
+    let store = Store::connect("sqlite::memory:").await.unwrap();
+    let clients = NetworkClients::new(store.clone());
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(UnusedProvider),
+        PromptCompiler::new(PromptAssets::embedded().unwrap()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel::<(String, Bytes)>();
+    let mock_upstream =
+        Router::new().fallback(move |OriginalUri(uri): OriginalUri, body: Bytes| {
+            let tx = tx.clone();
+            async move {
+                tx.send((uri.to_string(), body.clone())).unwrap();
+                match uri.path() {
+                    "/auth/full_stripe_profile" => (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        Bytes::from_static(br#"{"membershipType":"free"}"#),
+                    ),
+                    "/aiserver.v1.DashboardService/GetMe" => {
+                        if body.as_ref() == [0x08, 0x01] {
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                [(header::CONTENT_TYPE, "application/json")],
+                                Bytes::from_static(br#"{"code":"unauthenticated"}"#),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                [(header::CONTENT_TYPE, "application/proto")],
+                                Bytes::from_static(b"real-me"),
+                            )
+                        }
+                    }
+                    _ => (
+                        StatusCode::UNAUTHORIZED,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        Bytes::from_static(br#"{"code":"unauthenticated"}"#),
+                    ),
+                }
+            }
+        });
+    let task = tokio::spawn(async move {
+        axum::serve(listener, mock_upstream).await.unwrap();
+    });
+
+    let proxy = CursorProxy::with_upstream(clients, format!("http://{address}"));
+    let knowledge = knowledge::KnowledgeService::managed().unwrap();
+    let app = router_with_proxy(registry.clone(), proxy, knowledge);
+    let auth = "Bearer external-free-user-token";
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/aiserver.v1.DashboardService/GetMe")
+                .header(header::AUTHORIZATION, auth)
+                .body(Body::from(vec![0x08_u8, 0x01]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(body, Bytes::from_static(b"real-me"));
+    let first = rx.recv().await.unwrap();
+    let second = rx.recv().await.unwrap();
+    assert_eq!(first.0, "/aiserver.v1.DashboardService/GetMe");
+    assert_eq!(first.1.as_ref(), &[0x08, 0x01]);
+    assert_eq!(second.0, "/aiserver.v1.DashboardService/GetMe");
+    assert!(second.1.is_empty());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/aiserver.v1.DashboardService/GetTeamPrivacyModeForced")
+                .header(header::AUTHORIZATION, auth)
+                .body(Body::from(vec![0x08_u8, 0x01]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = rx.recv().await.unwrap();
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/aiserver.v1.DashboardService/GetTeamRules")
+                .header(header::AUTHORIZATION, auth)
+                .body(Body::from(vec![0x10_u8, 0x01]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = rx.recv().await.unwrap();
+
+    let profile_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/auth/full_stripe_profile")
+                .header(header::AUTHORIZATION, auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(profile_resp.status(), StatusCode::OK);
+    let _ = rx.recv().await.unwrap();
+
+    for (path, req_body) in [
+        (
+            "/aiserver.v1.DashboardService/GetTeamPrivacyModeForced",
+            vec![0x08_u8, 0x01],
+        ),
+        (
+            "/aiserver.v1.DashboardService/GetTeamRules",
+            vec![0x10_u8, 0x01],
+        ),
+        (
+            "/aiserver.v1.DashboardService/GetTeamRepos",
+            vec![0x08_u8, 0x01],
+        ),
+        (
+            "/aiserver.v1.DashboardService/GetTeamHooks",
+            vec![0x10_u8, 0x01],
+        ),
+        (
+            "/aiserver.v1.DashboardService/GetDirectoryGroups",
+            vec![0x08_u8, 0x01],
+        ),
+        (
+            "/aiserver.v1.DashboardService/GetTeamGroups",
+            vec![0x08_u8, 0x01],
+        ),
+        (
+            "/aiserver.v1.DashboardService/GetTeamPluginPopularity",
+            vec![0x08_u8, 0x01],
+        ),
+        (
+            "/aiserver.v1.DashboardService/GetTeamPinnedMarketplacePlugins",
+            vec![0x08_u8, 0x01],
+        ),
+        (
+            "/aiserver.v1.DashboardService/GetTeamPluginPrimitiveUsage",
+            vec![0x08_u8, 0x01],
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header(header::AUTHORIZATION, auth)
+                    .body(Body::from(req_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "failed for {path}");
+    }
+    assert!(rx.try_recv().is_err());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/aiserver.v1.DashboardService/GetMe")
+                .header(header::AUTHORIZATION, auth)
+                .body(Body::from(vec![0x08_u8, 0x01]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sent = rx.recv().await.unwrap();
+    assert_eq!(sent.0, "/aiserver.v1.DashboardService/GetMe");
+    assert!(sent.1.is_empty());
+
+    task.abort();
+    registry.shutdown().await;
+}

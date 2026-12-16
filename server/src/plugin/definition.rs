@@ -10,7 +10,8 @@ use tokio::io::AsyncReadExt;
 use super::descriptor::PluginModuleDefinition;
 use crate::{config, Error, Result};
 
-const DEFINITION_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFINITION_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFINITION_MAX_ATTEMPTS: usize = 2;
 const MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
 const OUTPUT_PREFIX: &str = "CURSOR_BYOK_PLUGIN_DEFINITION:";
 
@@ -103,6 +104,34 @@ impl PluginDefinitionLoader {
     }
 
     pub async fn load(
+        &self,
+        executable: &Path,
+        plugin_directory: &Path,
+        entry: &Path,
+    ) -> Result<PluginModuleDefinition> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self.load_once(executable, plugin_directory, entry).await {
+                Ok(definition) => return Ok(definition),
+                Err(error)
+                    if attempt < DEFINITION_MAX_ATTEMPTS
+                        && error
+                            .to_string()
+                            .contains("plugin definition evaluation timed out") =>
+                {
+                    tracing::debug!(
+                        path = %plugin_directory.display(),
+                        attempt,
+                        "retrying plugin definition evaluation after cold-start timeout"
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    async fn load_once(
         &self,
         executable: &Path,
         plugin_directory: &Path,

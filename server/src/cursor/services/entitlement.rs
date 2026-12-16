@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::local_app;
 
-const FREE_ENTITLEMENT_TTL: Duration = Duration::from_secs(5 * 60);
+const FREE_ENTITLEMENT_TTL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Default)]
 pub struct FreeEntitlementCache {

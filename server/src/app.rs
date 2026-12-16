@@ -198,11 +198,13 @@ impl App {
                 result?
             },
             () = shutdown.cancelled() => {
-                if let Err(error) = harness.disable().await {
-                    tracing::warn!(%error, "failed to disable Cursor harness during shutdown");
-                }
-                registry.shutdown().await;
-                match tokio::time::timeout(Duration::from_secs(10), &mut server).await {
+                let disable_harness = async {
+                    if let Err(error) = harness.disable().await {
+                        tracing::warn!(%error, "failed to disable Cursor harness during shutdown");
+                    }
+                };
+                tokio::join!(disable_harness, registry.shutdown());
+                match tokio::time::timeout(Duration::from_secs(4), &mut server).await {
                     Ok(result) => result?,
                     Err(_) => tracing::warn!("graceful shutdown timed out; forcing server close"),
                 }

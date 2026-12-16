@@ -84,8 +84,14 @@ impl ProxyRuntime {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        if let Some(task) = self.task.take() {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), task).await;
+        if let Some(mut task) = self.task.take() {
+            if tokio::time::timeout(std::time::Duration::from_secs(2), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+                let _ = task.await;
+            }
         }
         self.url = None;
         self.port = None;
@@ -230,6 +236,20 @@ fn is_local_path(path: &str) -> bool {
             | "/aiserver.v1.DashboardService/GetTeams"
             | "/aiserver.v1.DashboardService/GetTeamAdminSettings"
             | "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam"
+            | "/aiserver.v1.DashboardService/GetTeamPrivacyModeForced"
+            | "/aiserver.v1.DashboardService/GetTeamRules"
+            | "/aiserver.v1.DashboardService/GetTeamRepos"
+            | "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam"
+            | "/aiserver.v1.DashboardService/GetTeamHooks"
+            | "/aiserver.v1.DashboardService/GetDirectoryGroups"
+            | "/aiserver.v1.DashboardService/GetTeamGroups"
+            | "/aiserver.v1.DashboardService/GetTeamPluginPopularity"
+            | "/aiserver.v1.DashboardService/GetTeamPinnedMarketplacePlugins"
+            | "/aiserver.v1.DashboardService/GetTeamPluginPrimitiveUsage"
+            | "/aiserver.v1.DashboardService/GetTeamXaiDataRetention"
+            | "/aiserver.v1.DashboardService/GetTeamOriginDisabled"
+            | "/aiserver.v1.DashboardService/GetTeamHasValidPaymentMethod"
+            | "/aiserver.v1.DashboardService/ListTeamAvailableMarketplacePlugins"
             | "/aiserver.v1.DashboardService/GetUserProfile"
             | "/aiserver.v1.DashboardService/GetPlanInfo"
             | "/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
@@ -303,6 +323,20 @@ mod tests {
             "/aiserver.v1.DashboardService/GetUserPrivacyMode",
             "/aiserver.v1.DashboardService/GetTeamAdminSettings",
             "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam",
+            "/aiserver.v1.DashboardService/GetTeamPrivacyModeForced",
+            "/aiserver.v1.DashboardService/GetTeamRules",
+            "/aiserver.v1.DashboardService/GetTeamRepos",
+            "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam",
+            "/aiserver.v1.DashboardService/GetTeamHooks",
+            "/aiserver.v1.DashboardService/GetDirectoryGroups",
+            "/aiserver.v1.DashboardService/GetTeamGroups",
+            "/aiserver.v1.DashboardService/GetTeamPluginPopularity",
+            "/aiserver.v1.DashboardService/GetTeamPinnedMarketplacePlugins",
+            "/aiserver.v1.DashboardService/GetTeamPluginPrimitiveUsage",
+            "/aiserver.v1.DashboardService/GetTeamXaiDataRetention",
+            "/aiserver.v1.DashboardService/GetTeamOriginDisabled",
+            "/aiserver.v1.DashboardService/GetTeamHasValidPaymentMethod",
+            "/aiserver.v1.DashboardService/ListTeamAvailableMarketplacePlugins",
             "/aiserver.v1.DashboardService/GetPlanInfo",
             "/aiserver.v1.DashboardService/GetMonthlyBillingCycle",
             "/aiserver.v1.DashboardService/GetAggregatedUsageEvents",
