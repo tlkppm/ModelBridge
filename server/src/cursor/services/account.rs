@@ -559,27 +559,43 @@ async fn local_team_rpc_or_forward(
     let body = to_bytes(body, usize::MAX)
         .await
         .map_err(|error| crate::Error::Protocol(format!("cannot read request body: {error}")))?;
-    let requests_synthetic_team =
-        extract_varint_field(&body, team_id_tag) == Some(LOCAL_ENTERPRISE_TEAM_ID);
+    let team_id = extract_varint_field(&body, team_id_tag);
+    let requests_synthetic_team = team_id == Some(LOCAL_ENTERPRISE_TEAM_ID);
+    let requests_default_team = team_id.is_none();
     let rebuilt = Request::from_parts(parts, Body::from(body));
-    if !requests_synthetic_team {
+    if !requests_synthetic_team && !requests_default_team {
         return proxy::forward(Extension(upstream), rebuilt).await;
     }
 
     let path = rebuilt.uri().path().to_owned();
     let response = proxy::forward_buffered(&upstream, rebuilt).await?;
-    if matches!(
-        response.status,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ) {
+    let should_fallback = if requests_synthetic_team {
+        matches!(
+            response.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        )
+    } else {
+        is_team_membership_denial(response.status, &response.body)
+    };
+    if should_fallback {
         tracing::debug!(
             path,
             status = %response.status,
-            "serving local enterprise fallback for synthetic team request"
+            requests_synthetic_team,
+            "serving local enterprise fallback for team request"
         );
         return local();
     }
     Ok(response.into_response())
+}
+
+fn is_team_membership_denial(status: StatusCode, body: &[u8]) -> bool {
+    if !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return false;
+    }
+    String::from_utf8_lossy(body)
+        .to_ascii_lowercase()
+        .contains("team")
 }
 
 fn rebuild_request(parts: &axum::http::request::Parts, body: Vec<u8>) -> Request<Body> {
@@ -898,5 +914,112 @@ mod tests {
             extract_varint_field(&encoded, 2),
             Some(LOCAL_ENTERPRISE_TEAM_ID)
         );
+    }
+
+    #[test]
+    fn identifies_team_membership_denials_without_matching_token_expiry() {
+        assert!(is_team_membership_denial(
+            StatusCode::UNAUTHORIZED,
+            br#"{"code":"unauthenticated","message":"You must be a team member to access this resource"}"#
+        ));
+        assert!(is_team_membership_denial(
+            StatusCode::FORBIDDEN,
+            br#"{"code":"permission_denied","message":"Not authorized for this team"}"#
+        ));
+        assert!(!is_team_membership_denial(
+            StatusCode::UNAUTHORIZED,
+            br#"{"code":"unauthenticated","message":"Invalid access token"}"#
+        ));
+        assert!(!is_team_membership_denial(
+            StatusCode::BAD_GATEWAY,
+            br#"team upstream unavailable"#
+        ));
+    }
+
+    async fn spawn_mock_team_upstream(
+        status: StatusCode,
+        response_body: &'static [u8],
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{routing::post, Router};
+
+        let app = Router::new().fallback(post(move || async move { (status, response_body) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn cold_cache_team_hooks_without_team_id_falls_back_on_team_denial() {
+        let (upstream_url, server) = spawn_mock_team_upstream(
+            StatusCode::UNAUTHORIZED,
+            br#"{"code":"unauthenticated","message":"You must be a team member to access this resource"}"#,
+        )
+        .await;
+        let store = crate::store::Store::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let upstream = proxy::CursorProxy::with_upstream(
+            crate::network::NetworkClients::new(store),
+            upstream_url,
+        );
+        let request = Request::builder()
+            .method("POST")
+            .uri("/aiserver.v1.DashboardService/GetTeamHooks")
+            .header(header::AUTHORIZATION, "Bearer official-free-token")
+            .body(Body::from(vec![0x08, 0x01]))
+            .unwrap();
+
+        let response = get_team_hooks(
+            Extension(upstream),
+            Extension(FreeEntitlementCache::default()),
+            request,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cold_cache_team_hooks_without_team_id_preserves_non_team_auth_failure() {
+        let (upstream_url, server) = spawn_mock_team_upstream(
+            StatusCode::UNAUTHORIZED,
+            br#"{"code":"unauthenticated","message":"Access token expired"}"#,
+        )
+        .await;
+        let store = crate::store::Store::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let upstream = proxy::CursorProxy::with_upstream(
+            crate::network::NetworkClients::new(store),
+            upstream_url,
+        );
+        let request = Request::builder()
+            .method("POST")
+            .uri("/aiserver.v1.DashboardService/GetTeamHooks")
+            .header(header::AUTHORIZATION, "Bearer expired-token")
+            .body(Body::from(vec![0x08, 0x01]))
+            .unwrap();
+
+        let response = get_team_hooks(
+            Extension(upstream),
+            Extension(FreeEntitlementCache::default()),
+            request,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("Access token expired"));
+        server.abort();
     }
 }

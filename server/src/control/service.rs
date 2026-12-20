@@ -188,7 +188,7 @@ impl ControlService {
         updater: AppUpdateService,
     ) -> Result<Self> {
         Ok(Self {
-            cursor_harness: CursorHarness::new(store.clone())?,
+            cursor_harness: CursorHarness::new(store.clone(), clients.clone())?,
             store,
             provider,
             plugin_runtime,

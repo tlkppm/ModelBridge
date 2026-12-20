@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    network::NetworkClients,
     store::{Store, TabMode, TabSettings},
     Error, Result,
 };
@@ -81,6 +82,7 @@ pub struct CursorHarness {
 
 struct Inner {
     store: Store,
+    clients: NetworkClients,
     ca: CaManager,
     ca_initialization: Mutex<()>,
     backend_addr: RwLock<Option<SocketAddr>>,
@@ -90,10 +92,11 @@ struct Inner {
 }
 
 impl CursorHarness {
-    pub fn new(store: Store) -> Result<Self> {
+    pub fn new(store: Store, clients: NetworkClients) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(Inner {
                 store,
+                clients,
                 ca: CaManager::managed()?,
                 ca_initialization: Mutex::new(()),
                 backend_addr: RwLock::new(None),
@@ -240,6 +243,7 @@ impl CursorHarness {
                 ca,
                 requested_port,
                 self.inner.tab_mode.clone(),
+                self.inner.clients.clone(),
             )
             .await?;
         if let Err(error) = self.inner.store.set_proxy_port(actual_port).await {
