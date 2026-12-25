@@ -85,14 +85,14 @@ async fn forward_request(
 ) -> Result<Response<Body>> {
     let started = Instant::now();
     let (parts, body) = request.into_parts();
-    let path = parts
+    let path = parts.uri.path();
+    let target = parts
         .uri
         .path_and_query()
-        .map_or("/", |value| value.as_str())
-        .to_owned();
+        .map_or("/", |value| value.as_str());
     let url = match service_url {
-        Some(service_url) => format!("{}{}", service_url.trim_end_matches('/'), path),
-        None => upstream_url(&parts.headers, &proxy.upstream, &path)?,
+        Some(service_url) => format!("{}{}", service_url.trim_end_matches('/'), target),
+        None => upstream_url(&parts.headers, &proxy.upstream, target)?,
     };
 
     let mut headers = parts.headers;
@@ -111,10 +111,13 @@ async fn forward_request(
     let upstream = match upstream {
         Ok(response) => response,
         Err(error) => {
+            let error = error.without_url();
             tracing::error!(
                 method = %parts.method,
                 path,
                 elapsed_ms = started.elapsed().as_millis(),
+                connect = error.is_connect(),
+                timeout = error.is_timeout(),
                 %error,
                 "Cursor upstream request failed"
             );
@@ -171,11 +174,15 @@ pub async fn forward_buffered(
         .headers(headers)
         .body(body)
         .send()
-        .await?;
+        .await
+        .map_err(reqwest::Error::without_url)?;
     let status = upstream.status();
     let mut headers = upstream.headers().clone();
     remove_hop_by_hop_headers(&mut headers);
-    let body = upstream.bytes().await?;
+    let body = upstream
+        .bytes()
+        .await
+        .map_err(reqwest::Error::without_url)?;
     Ok(BufferedResponse {
         status,
         headers,

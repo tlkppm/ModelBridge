@@ -209,6 +209,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn forwarding_preserves_query_but_omits_it_from_logs_and_errors() {
+        use super::super::proxy::{forward, CursorProxy};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for success in [true, false] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    bytes.push(socket.read_u8().await.unwrap());
+                }
+                assert!(bytes.starts_with(b"GET /probe?private=private-query-placeholder HTTP/1.1"));
+                if success {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let store = crate::store::Store::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let proxy = CursorProxy::with_upstream(
+            crate::network::NetworkClients::new(store),
+            format!("http://{address}"),
+        );
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(writer.clone()))
+            .finish();
+        let send = || {
+            forward(
+                axum::Extension(proxy.clone()),
+                Request::get("/probe?private=private-query-placeholder")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let error = async {
+            assert_eq!(send().await.unwrap().status(), StatusCode::OK);
+            send().await.unwrap_err()
+        }
+        .with_subscriber(subscriber)
+        .await;
+        server.await.unwrap();
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("forwarded Cursor backend request"));
+        assert!(logs.contains("Cursor upstream request failed"));
+        assert!(logs.contains("/probe"));
+        assert!(!logs.contains("private-query-placeholder"));
+        assert!(!error.to_string().contains("private-query-placeholder"));
+    }
+
+    #[tokio::test]
     async fn request_logging_preserves_the_response_and_omits_sensitive_data() {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let writer = logs.clone();

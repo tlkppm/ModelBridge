@@ -82,6 +82,11 @@ impl ToolCompletion {
                 "Read image completion has no success state".into(),
             ));
         };
+        if let Some(args) = &mut call.args {
+            if !image.path.is_empty() {
+                args.path.clone_from(&image.path);
+            }
+        }
         success.output = Some(pb::read_tool_success::Output::DataBlobId(
             blob_id.as_bytes().to_vec(),
         ));

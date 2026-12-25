@@ -298,11 +298,11 @@ impl CursorRelay {
 
     async fn forward_via_clients(&self, request: Request<Body>) -> Response<Body> {
         let (parts, body) = request.into_parts();
-        let url = parts.uri.to_string();
+        let host = parts.uri.host().unwrap_or_default();
         let client = match self.clients.passthrough_client().await {
             Ok(client) => client,
             Err(error) => {
-                tracing::warn!(url, %error, "failed to build passthrough HTTP client");
+                tracing::warn!(host, %error, "failed to build passthrough HTTP client");
                 return status_response(StatusCode::BAD_GATEWAY);
             }
         };
@@ -311,7 +311,9 @@ impl CursorRelay {
         headers.remove(header::HOST);
         remove_hop_by_hop_headers(&mut headers);
 
-        let mut builder = client.request(parts.method.clone(), &url).headers(headers);
+        let mut builder = client
+            .request(parts.method.clone(), parts.uri.to_string())
+            .headers(headers);
         if let Some(body) = body_to_reqwest(body) {
             builder = builder.body(body);
         }
@@ -319,7 +321,15 @@ impl CursorRelay {
         let upstream = match builder.send().await {
             Ok(response) => response,
             Err(error) => {
-                tracing::warn!(method = %parts.method, url, %error, "passthrough upstream request failed");
+                tracing::warn!(
+                    method = %parts.method,
+                    host,
+                    path = parts.uri.path(),
+                    connect = error.is_connect(),
+                    timeout = error.is_timeout(),
+                    error = %error.without_url(),
+                    "passthrough upstream request failed"
+                );
                 return status_response(StatusCode::BAD_GATEWAY);
             }
         };
@@ -423,7 +433,7 @@ impl CursorRelay {
         {
             if self.system_proxy_targets_self(&original).await {
                 tracing::warn!(
-                    uri = %original,
+                    host,
                     "ignoring system proxy pointing at PrismGate local port; forwarding directly"
                 );
                 return request.into();

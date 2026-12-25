@@ -118,7 +118,7 @@ impl CursorHarness {
             return;
         };
         if matches!(ca, CaState::Ready) && self.inner.backend_addr.read().is_some() {
-            if let Err(error) = self.enable().await {
+            if let Err(error) = self.enable(false).await {
                 tracing::warn!(%error, "startup Cursor harness enable skipped");
             }
         }
@@ -149,7 +149,7 @@ impl CursorHarness {
             && matches!(ca, CaState::Ready)
             && self.inner.backend_addr.read().is_some()
         {
-            self.enable().await?;
+            self.enable(false).await?;
         }
         let proxy = self.inner.proxy.lock().await;
         let proxy_url = proxy.url();
@@ -187,7 +187,7 @@ impl CursorHarness {
     pub async fn set_enabled(&self, enabled: bool) -> Result<CursorHarnessStatus> {
         if enabled {
             self.inner.store.set_cursor_takeover_enabled(true).await?;
-            self.enable().await?;
+            self.enable(true).await?;
         } else {
             self.inner.store.set_cursor_takeover_enabled(false).await?;
             self.disable().await?;
@@ -201,7 +201,7 @@ impl CursorHarness {
         Ok(saved)
     }
 
-    async fn enable(&self) -> Result<()> {
+    async fn enable(&self, explicit_takeover: bool) -> Result<()> {
         if !matches!(self.inner.ca.state()?, CaState::Ready) {
             return Err(Error::Config(
                 "initialize and trust the CA before enabling Cursor".into(),
@@ -219,7 +219,7 @@ impl CursorHarness {
             .map(settings::settings_match)
             .transpose()?
             .unwrap_or(false);
-        if !settings_applied {
+        if explicit_takeover && !settings_applied {
             // Terminating Cursor only makes the freshly written http.proxy take effect
             // sooner; it is optional, so a failed probe or kill must not block takeover.
             if let Err(error) = process::terminate_cursor().await {

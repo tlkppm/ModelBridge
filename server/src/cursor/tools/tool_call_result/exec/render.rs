@@ -3,7 +3,11 @@ use serde_json::Value;
 
 use crate::{cursor::protocol::proto::agent::v1 as pb, model::ToolCall, Error, Result};
 
-pub(super) fn read(result: &pb::ReadResult, call: &ToolCall) -> Result<pb::ReadToolResult> {
+pub(super) fn read(
+    result: &pb::ReadResult,
+    call: &ToolCall,
+    image_blob_pending: bool,
+) -> Result<pb::ReadToolResult> {
     use pb::{read_result::Result as Input, read_tool_result::Result as Output};
     let result = match result.result.as_ref() {
         Some(Input::Success(success)) => Output::Success(pb::ReadToolSuccess {
@@ -21,14 +25,18 @@ pub(super) fn read(result: &pb::ReadResult, call: &ToolCall) -> Result<pb::ReadT
                 .arguments
                 .get("include_line_numbers")
                 .and_then(Value::as_bool),
-            output: success.output.as_ref().map(|output| match output {
-                pb::read_success::Output::Content(content) => {
-                    pb::read_tool_success::Output::Content(content.clone())
-                }
-                pb::read_success::Output::Data(data) => {
-                    pb::read_tool_success::Output::Data(data.clone())
-                }
-            }),
+            output: success
+                .output
+                .as_ref()
+                .filter(|_| !image_blob_pending)
+                .map(|output| match output {
+                    pb::read_success::Output::Content(content) => {
+                        pb::read_tool_success::Output::Content(content.clone())
+                    }
+                    pb::read_success::Output::Data(data) => {
+                        pb::read_tool_success::Output::Data(data.clone())
+                    }
+                }),
             ..Default::default()
         }),
         Some(Input::Error(value)) => error_read(&value.error),

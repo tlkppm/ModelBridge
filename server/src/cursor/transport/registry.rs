@@ -9,6 +9,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures_util::future::join_all;
 use tokio::sync::{mpsc, Mutex, Notify};
 
 use crate::{
@@ -145,6 +146,8 @@ impl TransportRegistry {
         plugins: Option<PluginRegistry>,
         local_rules_dir: Option<std::path::PathBuf>,
     ) -> Self {
+        let provider: Arc<dyn Provider> =
+            Arc::new(super::image_previews::ImagePreviewProvider(provider));
         Self {
             inner: Arc::new(RegistryInner {
                 local: Mutex::new(HashMap::new()),
@@ -508,21 +511,77 @@ impl TransportRegistry {
         let inference_handles = std::mem::take(&mut *self.inner.local_inference.lock().await);
         self.inner.upstream.lock().await.clear();
         self.inner.health.lock().await.clear();
-        for transport in handles.into_values() {
-            transport.handle.disconnect().await;
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                transport.handle.wait_transport_closed(),
-            )
-            .await;
+        let close = async {
+            let local = handles.into_values().map(|transport| async move {
+                transport.handle.disconnect().await;
+                transport.handle.wait_transport_closed().await;
+            });
+            let inference = inference_handles.into_values().map(|transport| async move {
+                transport.handle.disconnect();
+                transport.handle.wait_closed().await;
+            });
+            tokio::join!(join_all(local), join_all(inference));
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(2), close)
+            .await
+            .is_err()
+        {
+            tracing::warn!("timed out waiting for Cursor transports to close");
         }
-        for transport in inference_handles.into_values() {
-            transport.handle.disconnect();
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                transport.handle.wait_closed(),
-            )
-            .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        cursor::prompting::PromptAssets, model::ModelInvocation, provider::ProviderStream,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    struct UnusedProvider;
+
+    impl Provider for UnusedProvider {
+        fn stream(&self, _: ModelInvocation, _: CancellationToken) -> ProviderStream {
+            panic!("shutdown must not start a model call")
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_disconnects_all_sessions_before_waiting_for_slow_transports() {
+        let registry = TransportRegistry::new(
+            Store::connect("sqlite::memory:").await.unwrap(),
+            Arc::new(UnusedProvider),
+            PromptCompiler::new(PromptAssets::embedded().unwrap()),
+        );
+        let inference = registry.open_local_inference("inference").await.unwrap();
+        let mut blocked = Vec::new();
+        for id in ["one", "two"] {
+            let (commands, receiver) = mpsc::channel(1);
+            let handle = TransportHandle::new(
+                id.into(),
+                commands,
+                Arc::new(OutputHub::default()),
+                registry.trace(id),
+            );
+            registry.inner.local.lock().await.insert(
+                id.into(),
+                LocalTransport {
+                    generation: 1,
+                    handle: handle.clone(),
+                },
+            );
+            blocked.push((handle, receiver));
+        }
+        let shutdown = registry.shutdown();
+        tokio::pin!(shutdown);
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        for (handle, _receiver) in &blocked {
+            assert!(handle.disconnect_token().is_cancelled());
+            handle.close_transport();
+        }
+        assert!(!inference.accepting_appends());
+        shutdown.await;
+        inference.wait_closed().await;
     }
 }

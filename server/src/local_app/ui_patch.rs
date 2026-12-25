@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     net::SocketAddr,
     ops::Range,
     path::{Path, PathBuf},
@@ -16,8 +16,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{config::managed_data_dir, Error, Result};
 
-const PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V4__";
-const LEGACY_PATCH_MARKERS: [&str; 3] = [
+const PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V5__";
+const LEGACY_PATCH_MARKERS: [&str; 4] = [
+    "__PRISMGATE_UI_PATCH_V4__",
     "__PRISMGATE_UI_PATCH_V3__",
     "__PRISMGATE_UI_PATCH_V2__",
     "__PRISMGATE_UI_PATCH_V1__",
@@ -53,6 +54,8 @@ struct PatchManifest {
     patch_marker: Option<String>,
     #[serde(default)]
     patched_workbench_checksum: Option<String>,
+    #[serde(default)]
+    unmatched_workbenches: BTreeMap<String, (u64, std::time::SystemTime)>,
     #[serde(default)]
     api_base: Option<String>,
 }
@@ -147,7 +150,7 @@ fn workbench_regexes() -> &'static WorkbenchRegexes {
             ))
             .expect("valid footer regex"),
             about_card: Regex::new(&format!(
-                r#"(?P<head>(?P<info>{ID})\.date\?(?P<jsx>{ID})\({ID},\{{clipboardService:(?P<clip>{ID}),copyAriaLabel:[^}}]+?,copyValue:(?P<info2>{ID})\.date,title:(?P<info3>{ID})\.date,children:{ID}\({ID},\{{as:"p",color:"tertiary",size:"sm",children:{ID}\((?P<info4>{ID})\.date\)\}}\)\}}\):null)(?P<tail>\]\}}\))"#
+                r#"(?P<head>(?P<info>{ID})\.date\?(?P<jsx>{ID})\({ID},\{{clipboardService:(?P<clip>{ID}),[^{{}};]{{0,320}}?copyValue:(?P<info2>{ID})\.date,[^;]{{0,512}}?\}}\):null)(?P<tail>\]\}}\))"#
             ))
             .expect("valid about_card regex"),
             about_copy: Regex::new(&format!(
@@ -371,6 +374,11 @@ fn needs_reapply(app_dir: &Path, api_base: &str) -> Result<bool> {
     needs_reapply_with_backup(app_dir, &backup_root, api_base)
 }
 
+fn file_revision(path: &Path) -> Result<(u64, std::time::SystemTime)> {
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.len(), metadata.modified()?))
+}
+
 fn needs_reapply_with_backup(app_dir: &Path, backup_root: &Path, api_base: &str) -> Result<bool> {
     let workbench_path = app_dir.join(WORKBENCH_REL_PATH);
     let product_path = app_dir.join(PRODUCT_JSON_NAME);
@@ -393,13 +401,15 @@ fn needs_reapply_with_backup(app_dir: &Path, backup_root: &Path, api_base: &str)
         return Ok(true);
     }
 
-    if !file_tail_contains(&workbench_path, PATCH_MARKER) {
-        return Ok(true);
-    }
-
-    let glass_path = app_dir.join(GLASS_WORKBENCH_REL_PATH);
-    if glass_path.is_file() && !file_tail_contains(&glass_path, PATCH_MARKER) {
-        return Ok(true);
+    for rel in [WORKBENCH_REL_PATH, GLASS_WORKBENCH_REL_PATH] {
+        let path = app_dir.join(rel);
+        if let Some(revision) = manifest.unmatched_workbenches.get(rel) {
+            if !path.is_file() || file_revision(&path)? != *revision {
+                return Ok(true);
+            }
+        } else if path.is_file() && !file_tail_contains(&path, PATCH_MARKER) {
+            return Ok(true);
+        }
     }
 
     let daemon_path = app_dir.join(AGENT_HOST_DAEMON_REL_PATH);
@@ -433,7 +443,7 @@ fn needs_reapply_with_backup(app_dir: &Path, backup_root: &Path, api_base: &str)
     Ok(false)
 }
 
-fn read_pristine_and_ensure_backup(
+fn read_pristine(
     app_dir: &Path,
     backup_root: &Path,
     rel_path: &str,
@@ -452,18 +462,54 @@ fn read_pristine_and_ensure_backup(
             "patched file {rel_path} detected without original backup"
         )));
     }
-    if let Some(parent) = backup_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&backup_path, current.as_bytes())?;
     Ok(Some((current, true)))
 }
 
-fn write_if_changed(path: &Path, content: &str) -> Result<()> {
-    if fs::read_to_string(path).ok().as_deref() != Some(content) {
-        fs::write(path, content.as_bytes())?;
+fn read_pristine_and_ensure_backup(
+    app_dir: &Path,
+    backup_root: &Path,
+    rel_path: &str,
+) -> Result<Option<String>> {
+    let Some((source, fresh)) = read_pristine(app_dir, backup_root, rel_path)? else {
+        return Ok(None);
+    };
+    if fresh {
+        write_if_changed(&backup_file_path(backup_root, rel_path), &source)?;
+    }
+    Ok(Some(source))
+}
+
+fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = File::create_new(&temporary)?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        if let Ok(metadata) = fs::metadata(path) {
+            file.set_permissions(metadata.permissions())?;
+        }
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(temporary);
+        return Err(error.into());
     }
     Ok(())
+}
+
+fn write_if_changed(path: &Path, content: &str) -> Result<()> {
+    match fs::read(path) {
+        Ok(bytes) if bytes == content.as_bytes() => return Ok(()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    replace_file(path, content.as_bytes())
 }
 
 fn list_molten_js_assets(app_dir: &Path) -> Vec<String> {
@@ -520,6 +566,40 @@ fn apply_to_app_dir(app_dir: &Path, api_base: &str) -> Result<UiPatchOutcome> {
     apply_to_app_dir_with_backup(app_dir, &backup_root, api_base)
 }
 
+fn interrupted_workbench_restore(
+    current: &str,
+    backup_root: &Path,
+    manifest: &PatchManifest,
+    product: &ProductMeta,
+) -> Result<Option<String>> {
+    if product.version.is_none()
+        || product.version != manifest.product_version
+        || product.commit != manifest.product_commit
+        || product.workbench_checksum.is_none()
+        || product.workbench_checksum != manifest.patched_workbench_checksum
+        || !manifest.files.iter().any(|rel| rel == WORKBENCH_REL_PATH)
+    {
+        return Ok(None);
+    }
+    let backup = backup_file_path(backup_root, WORKBENCH_REL_PATH);
+    let metadata = backup_file_path(backup_root, PRODUCT_JSON_NAME);
+    if !backup.is_file() || !metadata.is_file() || backup.metadata()?.len() <= current.len() as u64
+    {
+        return Ok(None);
+    }
+    let original = fs::read_to_string(backup)?;
+    let base = extract_product_meta(&fs::read_to_string(metadata)?);
+    if original.starts_with(current)
+        && base.version == product.version
+        && base.commit == product.commit
+        && base.workbench_checksum
+            == Some(STANDARD_NO_PAD.encode(Sha256::digest(original.as_bytes())))
+    {
+        return Ok(Some(original));
+    }
+    Ok(None)
+}
+
 fn apply_to_app_dir_with_backup(
     app_dir: &Path,
     backup_root: &Path,
@@ -543,50 +623,66 @@ fn apply_to_app_dir_with_backup(
     let disk_product_raw = fs::read_to_string(&product_path)?;
     let disk_meta = extract_product_meta(&disk_product_raw);
 
-    let Some((pristine_wb, wb_refreshed)) =
-        read_pristine_and_ensure_backup(app_dir, backup_root, WORKBENCH_REL_PATH)?
-    else {
-        return Err(Error::Config("missing workbench.desktop.main.js".into()));
-    };
-
-    let product_backup = backup_file_path(backup_root, PRODUCT_JSON_NAME);
-    let product_version_changed = disk_meta.version != previous_manifest.product_version
-        || disk_meta.commit != previous_manifest.product_commit;
-    if !product_backup.is_file() || wb_refreshed || product_version_changed {
-        fs::write(&product_backup, disk_product_raw.as_bytes())?;
-    }
-
-    let (patched_wb, wb_report) = apply_workbench_patch(&pristine_wb, api_base)?;
-    log_patch_report("ide", WORKBENCH_REL_PATH, &wb_report);
-    if wb_report.matched_count() == 0 {
-        return Err(Error::Config(
-            "no compatible Grok Build UI anchors matched; skipping UI patch".into(),
-        ));
-    }
-    write_if_changed(&workbench_path, &patched_wb)?;
-    manifest_files.insert(WORKBENCH_REL_PATH.to_owned());
-    total_hooks += wb_report.matched_count();
-
-    let base_product_raw = fs::read_to_string(&product_backup)?;
-    let base_meta = extract_product_meta(&base_product_raw);
-    let (updated_product, patched_checksum) =
-        update_product_checksum(&base_product_raw, patched_wb.as_bytes())?;
-    write_if_changed(&product_path, &updated_product)?;
-    manifest_files.insert(PRODUCT_JSON_NAME.to_owned());
-
-    if let Some((pristine_glass, _)) =
-        read_pristine_and_ensure_backup(app_dir, backup_root, GLASS_WORKBENCH_REL_PATH)?
-    {
-        let (patched_glass, glass_report) = apply_workbench_patch(&pristine_glass, api_base)?;
-        log_patch_report("glass", GLASS_WORKBENCH_REL_PATH, &glass_report);
-        if glass_report.matched_count() > 0 {
-            write_if_changed(&app_dir.join(GLASS_WORKBENCH_REL_PATH), &patched_glass)?;
-            manifest_files.insert(GLASS_WORKBENCH_REL_PATH.to_owned());
-            total_hooks += glass_report.matched_count();
+    let mut unmatched_workbenches = BTreeMap::new();
+    let mut patched_checksum = disk_meta.workbench_checksum.clone();
+    for (surface, rel) in [
+        ("ide", WORKBENCH_REL_PATH),
+        ("glass", GLASS_WORKBENCH_REL_PATH),
+    ] {
+        let path = app_dir.join(rel);
+        if !path.is_file() {
+            continue;
         }
+        let revision = file_revision(&path)?;
+        let Some((mut source, mut fresh)) = read_pristine(app_dir, backup_root, rel)? else {
+            continue;
+        };
+        if fresh && rel == WORKBENCH_REL_PATH {
+            if let Some(original) =
+                interrupted_workbench_restore(&source, backup_root, &previous_manifest, &disk_meta)?
+            {
+                tracing::warn!("resuming interrupted workbench restore from verified backup");
+                source = original;
+                fresh = false;
+            }
+        }
+        let (patched, report) = apply_workbench_patch(&source, api_base)?;
+        log_patch_report(surface, rel, &report);
+        if report.matched_count() == 0 {
+            unmatched_workbenches.insert(rel.to_owned(), revision);
+            continue;
+        }
+        if file_revision(&path)? != revision {
+            return Err(Error::Config(format!(
+                "{surface} changed during UI patching"
+            )));
+        }
+        if fresh {
+            write_if_changed(&backup_file_path(backup_root, rel), &source)?;
+        }
+        if rel == WORKBENCH_REL_PATH {
+            let product_backup = backup_file_path(backup_root, PRODUCT_JSON_NAME);
+            if fresh
+                || !product_backup.is_file()
+                || disk_meta.version != previous_manifest.product_version
+                || disk_meta.commit != previous_manifest.product_commit
+            {
+                write_if_changed(&product_backup, &disk_product_raw)?;
+            }
+            let base = fs::read_to_string(&product_backup)?;
+            let (updated, _) = update_product_checksum(&base, patched.as_bytes())?;
+            patched_checksum = extract_product_meta(&updated).workbench_checksum;
+            write_if_changed(&path, &patched)?;
+            write_if_changed(&product_path, &updated)?;
+            manifest_files.insert(PRODUCT_JSON_NAME.to_owned());
+        } else {
+            write_if_changed(&path, &patched)?;
+        }
+        manifest_files.insert(rel.to_owned());
+        total_hooks += report.matched_count();
     }
 
-    if let Some((pristine_daemon, _)) =
+    if let Some(pristine_daemon) =
         read_pristine_and_ensure_backup(app_dir, backup_root, AGENT_HOST_DAEMON_REL_PATH)?
     {
         let (patched_daemon, daemon_report) = apply_agent_host_daemon_patch(&pristine_daemon);
@@ -603,7 +699,7 @@ fn apply_to_app_dir_with_backup(
     }
 
     for html_rel in [MOLTEN_INDEX_HTML_REL, MOLTEN_POPOUT_HTML_REL] {
-        if let Some((pristine_html, _)) =
+        if let Some(pristine_html) =
             read_pristine_and_ensure_backup(app_dir, backup_root, html_rel)?
         {
             let (patched_html, hooks) = apply_molten_html_csp(&pristine_html);
@@ -617,7 +713,7 @@ fn apply_to_app_dir_with_backup(
 
     if let Some(rel) = find_molten_asset(app_dir, "settings-view-", Some("Included in {planName}"))
     {
-        if let Some((pristine, _)) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
+        if let Some(pristine) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
             let (patched, report) = apply_molten_settings_view_patch(&pristine, api_base);
             log_patch_report("molten-settings", &rel, &report);
             if report.matched_count() > 0 {
@@ -633,7 +729,7 @@ fn apply_to_app_dir_with_backup(
         "personal-usage-",
         Some("View more advanced analytics in the <0>web dashboard</0>."),
     ) {
-        if let Some((pristine, _)) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
+        if let Some(pristine) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
             let (patched, report) = apply_molten_personal_usage_patch(&pristine, api_base);
             log_patch_report("molten-personal-usage", &rel, &report);
             if report.matched_count() > 0 {
@@ -649,7 +745,7 @@ fn apply_to_app_dir_with_backup(
         "about-window-",
         Some("moltenAbout.describeAbout()"),
     ) {
-        if let Some((pristine, _)) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
+        if let Some(pristine) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
             let (patched, report) = apply_molten_about_patch(&pristine, api_base);
             log_patch_report("molten-about", &rel, &report);
             if report.matched_count() > 0 {
@@ -665,7 +761,7 @@ fn apply_to_app_dir_with_backup(
         "startup-shared-",
         Some("window.moltenUpdate.runUpdateAction()"),
     ) {
-        if let Some((pristine, _)) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
+        if let Some(pristine) = read_pristine_and_ensure_backup(app_dir, backup_root, &rel)? {
             let (patched, report) = apply_molten_startup_shared_patch(&pristine, api_base);
             log_patch_report("molten-startup", &rel, &report);
             if report.matched_count() > 0 {
@@ -676,6 +772,11 @@ fn apply_to_app_dir_with_backup(
         }
     }
 
+    if total_hooks == 0 {
+        return Err(Error::Config(
+            "no compatible Grok Build UI anchors matched; skipping UI patch".into(),
+        ));
+    }
     for stale_rel in &previous_manifest.files {
         if !manifest_files.contains(stale_rel) && !app_dir.join(stale_rel).is_file() {
             let _ = fs::remove_file(backup_file_path(backup_root, stale_rel));
@@ -686,10 +787,11 @@ fn apply_to_app_dir_with_backup(
         backup_root,
         &PatchManifest {
             files: manifest_files.into_iter().collect(),
-            product_version: base_meta.version,
-            product_commit: base_meta.commit,
+            product_version: disk_meta.version,
+            product_commit: disk_meta.commit,
             patch_marker: Some(PATCH_MARKER.to_owned()),
-            patched_workbench_checksum: Some(patched_checksum),
+            patched_workbench_checksum: patched_checksum,
+            unmatched_workbenches,
             api_base: Some(api_base.to_owned()),
         },
     )?;
@@ -729,7 +831,7 @@ fn restore_app_dir_with_backup(app_dir: &Path, backup_root: &Path) -> Result<boo
             continue;
         }
         if file_has_any_marker(&target_path) {
-            fs::copy(&backup_path, &target_path)?;
+            replace_file(&target_path, &fs::read(&backup_path)?)?;
             restored_any = true;
             if rel_path == WORKBENCH_REL_PATH {
                 workbench_restored = true;
@@ -741,7 +843,7 @@ fn restore_app_dir_with_backup(app_dir: &Path, backup_root: &Path) -> Result<boo
         let product_backup = backup_file_path(backup_root, PRODUCT_JSON_NAME);
         let product_target = app_dir.join(PRODUCT_JSON_NAME);
         if product_backup.is_file() && product_target.is_file() {
-            fs::copy(&product_backup, &product_target)?;
+            replace_file(&product_target, &fs::read(&product_backup)?)?;
         }
     }
 
@@ -919,10 +1021,7 @@ fn apply_workbench_patch(source: &str, api_base: &str) -> Result<(String, PatchR
 
     let about_card_ok = replace_unique(&mut patched, &re.about_card, |caps| {
         let info = caps.name("info")?.as_str();
-        if caps.name("info2")?.as_str() != info
-            || caps.name("info3")?.as_str() != info
-            || caps.name("info4")?.as_str() != info
-        {
+        if caps.name("info2")?.as_str() != info {
             return None;
         }
         let head = caps.name("head")?.as_str();
@@ -2295,6 +2394,121 @@ mod tests {
         assert_eq!(
             fs::read_to_string(app_dir.join(WORKBENCH_REL_PATH)).unwrap(),
             wb_v23
+        );
+    }
+
+    #[test]
+    fn about_card_survives_changes_to_date_rendering() {
+        let source = r#"p("div",{children:[j(Title,{children:t.productName}),j(Row,{clipboardService:e,copyAriaLabel:v(1,null),copyValue:t.version,title:t.version,children:j(Text,{children:n})}),t.date?j(Row,{clipboardService:e,copyAriaLabel:v(2,null),copyValue:t.date,children:j(Text,{size:"xs",children:fmt(t.date)})}):null]})"#;
+        let (patched, report) = apply_workbench_patch(source, "http://127.0.0.1:3000").unwrap();
+        assert!(report.matched.contains(&"about_card"));
+        assert_eq!(
+            patched
+                .matches("j(globalThis.__prismGateAboutCard,{clipboardService:e})")
+                .count(),
+            1
+        );
+        assert!(patched.contains("size:\"xs\",children:fmt(t.date)"));
+    }
+
+    #[test]
+    fn interrupted_restore_requires_a_matching_verified_workbench_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let backup = dir.path().join("backup");
+        let api = "http://127.0.0.1:3000/__byok-api__";
+        let workbench = app.join(WORKBENCH_REL_PATH);
+        let original = sample_workbench(["x", "KYi", "C2", "Hds", "Wmt", "r6d", "L1f", "zls"]);
+        let (product, _) = update_product_checksum(
+            r#"{"version":"3.36.4","commit":"same","checksums":{}}"#,
+            original.as_bytes(),
+        )
+        .unwrap();
+        fs::create_dir_all(workbench.parent().unwrap()).unwrap();
+        fs::write(&workbench, &original).unwrap();
+        fs::write(app.join(PRODUCT_JSON_NAME), &product).unwrap();
+        apply_to_app_dir_with_backup(&app, &backup, api).unwrap();
+        let manifest = read_manifest(&backup);
+        let meta = extract_product_meta(&fs::read_to_string(app.join(PRODUCT_JSON_NAME)).unwrap());
+        assert!(
+            interrupted_workbench_restore("different", &backup, &manifest, &meta)
+                .unwrap()
+                .is_none()
+        );
+        let mut different = meta.clone();
+        different.commit = Some("another".into());
+        assert!(
+            interrupted_workbench_restore("", &backup, &manifest, &different)
+                .unwrap()
+                .is_none()
+        );
+        fs::write(&workbench, &original[..18]).unwrap();
+        apply_to_app_dir_with_backup(&app, &backup, api).unwrap();
+        assert!(fs::read_to_string(&workbench)
+            .unwrap()
+            .contains("globalThis.__prismGateAboutCard,"));
+        assert!(restore_app_dir_with_backup(&app, &backup).unwrap());
+        assert_eq!(fs::read_to_string(&workbench).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(app.join(PRODUCT_JSON_NAME)).unwrap(),
+            product
+        );
+        fs::write(backup_file_path(&backup, WORKBENCH_REL_PATH), "damaged").unwrap();
+        assert!(interrupted_workbench_restore("", &backup, &manifest, &meta)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn unmatched_desktop_keeps_backup_and_does_not_block_other_about_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let backup = dir.path().join("backup");
+        let api = "http://127.0.0.1:3000/__byok-api__";
+        let workbench = app.join(WORKBENCH_REL_PATH);
+        let glass = app.join(GLASS_WORKBENCH_REL_PATH);
+        let about = app.join(MOLTEN_ASSETS_REL).join("about-window-test.js");
+        let original = sample_workbench(["x", "KYi", "C2", "Hds", "Wmt", "r6d", "L1f", "zls"]);
+        let product = r#"{"version":"3.36.4","commit":"same","checksums":{"vs/workbench/workbench.desktop.main.js":"initial"}}"#;
+        fs::create_dir_all(workbench.parent().unwrap()).unwrap();
+        fs::create_dir_all(about.parent().unwrap()).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        let prior = backup_file_path(&backup, WORKBENCH_REL_PATH);
+        fs::write(&prior, &original).unwrap();
+        fs::write(&workbench, "let unknownLayout = true;").unwrap();
+        fs::write(&glass, &original).unwrap();
+        fs::write(app.join(PRODUCT_JSON_NAME), product).unwrap();
+        fs::write(&about, concat!(
+            r#"let h=(0,N.useRef)(null);y=()=>{i.moltenShell.writeClipboardText({text:n.copyText}),c()};"#,
+            r#"H=(0,F.jsx)(le,{copyValue:n.date,main:i,children:null});U=(0,F.jsxs)(`div`,{...ie,children:[L,V,H]});"#,
+            r#"ce=(0,F.jsxs)(`div`,{ref:h,...E,"aria-labelledby":_,"data-component":`molten-about`,children:[D,$]});"#,
+        )).unwrap();
+        apply_to_app_dir_with_backup(&app, &backup, api).unwrap();
+        assert_eq!(fs::read_to_string(&prior).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(&workbench).unwrap(),
+            "let unknownLayout = true;"
+        );
+        assert_eq!(
+            fs::read_to_string(app.join(PRODUCT_JSON_NAME)).unwrap(),
+            product
+        );
+        assert!(fs::read_to_string(&glass)
+            .unwrap()
+            .contains("globalThis.__prismGateAboutCard,"));
+        assert!(fs::read_to_string(&about)
+            .unwrap()
+            .contains("globalThis.__prismGateMoltenAboutCard,"));
+        assert!(!needs_reapply_with_backup(&app, &backup, api).unwrap());
+        fs::write(&workbench, &original).unwrap();
+        assert!(needs_reapply_with_backup(&app, &backup, api).unwrap());
+        apply_to_app_dir_with_backup(&app, &backup, api).unwrap();
+        assert!(file_tail_contains(&workbench, PATCH_MARKER));
+        assert!(restore_app_dir_with_backup(&app, &backup).unwrap());
+        assert_eq!(fs::read_to_string(&workbench).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(app.join(PRODUCT_JSON_NAME)).unwrap(),
+            product
         );
     }
 

@@ -59,7 +59,7 @@ pub(crate) fn from_exec(
         }
         (Some(Tool::ReadToolCall(tool)), Message::ReadResult(result))
         | (Some(Tool::ReadToolCall(tool)), Message::RedactedReadResult(result)) => {
-            tool.result = Some(render::read(result, call)?);
+            tool.result = Some(render::read(result, call, read_image.is_some())?);
         }
         (Some(Tool::ReadLintsToolCall(tool)), Message::DiagnosticsResult(result)) => {
             tool.result = Some(render::diagnostics(result)?);

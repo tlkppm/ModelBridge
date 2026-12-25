@@ -99,10 +99,10 @@ impl InferenceSessionHandle {
     }
 
     pub async fn wait_closed(&self) {
-        if self.inner.closed.load(Ordering::Acquire) {
-            return;
+        let notified = self.inner.closed_notify.notified();
+        if !self.inner.closed.load(Ordering::Acquire) {
+            notified.await;
         }
-        self.inner.closed_notify.notified().await;
     }
 
     fn mark_closed(&self) {

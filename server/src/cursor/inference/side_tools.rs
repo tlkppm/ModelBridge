@@ -301,6 +301,10 @@ pub async fn run_generate_image(
         let Some((mime_type, bytes)) =
             decode_base64_or_data_url(&reference.data, &reference.mime_type)
         else {
+            tracing::warn!(
+                index,
+                "RunGenerateImage rejected invalid reference image data"
+            );
             let response = RunGenerateImageResponse {
                 result: Some(run_generate_image_response::Result::Error(
                     RunGenerateImageError {
@@ -330,14 +334,22 @@ pub async fn run_generate_image(
     )
     .await
     {
-        Ok(generated) => RunGenerateImageResponse {
-            result: Some(run_generate_image_response::Result::Success(
-                RunGenerateImageSuccess {
-                    image_data: STANDARD.encode(&generated.bytes),
-                    mime_type: generated.mime_type,
-                },
-            )),
-        },
+        Ok(generated) => {
+            tracing::info!(
+                mime_type = %generated.mime_type,
+                image_bytes = generated.bytes.len(),
+                reference_count = references.len(),
+                "RunGenerateImage decoded image for client"
+            );
+            RunGenerateImageResponse {
+                result: Some(run_generate_image_response::Result::Success(
+                    RunGenerateImageSuccess {
+                        image_data: STANDARD.encode(&generated.bytes),
+                        mime_type: generated.mime_type,
+                    },
+                )),
+            }
+        }
         Err(error) => {
             let (provider_status_code, content_safety_blocked) = match &error {
                 Error::Provider(failure) => {
@@ -349,6 +361,22 @@ pub async fn run_generate_image(
                 }
                 _ => (None, false),
             };
+            let reason = match &error {
+                Error::Config(_) => "configuration",
+                Error::Http(source) if source.is_timeout() => "timeout",
+                Error::Http(_) => "transport",
+                Error::Protocol(_) => "input",
+                Error::Json(_) => "invalid_json",
+                Error::Provider(_) if provider_status_code.is_some() => "provider_status",
+                Error::Provider(_) => "invalid_image_response",
+                _ => "internal",
+            };
+            tracing::warn!(
+                reason,
+                provider_status_code,
+                content_safety_blocked,
+                "RunGenerateImage failed"
+            );
             RunGenerateImageResponse {
                 result: Some(run_generate_image_response::Result::Error(
                     RunGenerateImageError {

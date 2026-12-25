@@ -769,7 +769,10 @@ impl ConversationOutput {
             return Ok(None);
         }
         if let Some(image) = completion.take_read_image() {
-            let blob_id = self.store.put_blob(&image.data, &[]).await?;
+            let blob_id = tokio::select! {
+                _ = self.superseded.cancelled() => return Err(Error::Cancelled),
+                result = self.blob_sync.persist(&image.data, &[]) => result?,
+            };
             completion.persist_read_image(&blob_id, &image)?;
         }
         if let Some(image) = completion.take_generated_image() {

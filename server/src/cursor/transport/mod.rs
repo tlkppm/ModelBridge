@@ -1,6 +1,7 @@
 //! Owns request-ID-scoped upstream ordering and downstream transport.
 
 mod handle;
+mod image_previews;
 mod inbox;
 mod lifecycle;
 mod output;

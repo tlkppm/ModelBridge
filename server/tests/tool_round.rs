@@ -1190,6 +1190,148 @@ async fn provider_tool_use_waits_for_client_result_then_calls_provider_again() {
     assert_eq!(tool_calls[0].call_id, "call-1");
 }
 
+#[tokio::test]
+async fn read_image_thumbnails_have_client_data_before_completion_and_reuse_repeated_reads() {
+    let (_dir, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    let mut large = Vec::new();
+    let mut seed = 42_u32;
+    image::RgbaImage::from_fn(128, 128, |_, _| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        image::Rgba(seed.to_le_bytes())
+    })
+    .write_to(
+        &mut std::io::Cursor::new(&mut large),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    assert!(large.len() > 32 * 1024);
+    let images = [large, sample_test_png(65, 43, 21)];
+    for (index, name) in ["home", "model", "./home"].iter().enumerate() {
+        let mut events = tool_call_response(&format!("read-{index}"));
+        if let ModelEvent::ToolCallArgumentsDelta { delta, .. } = &mut events[2] {
+            *delta = json!({"path":format!("/tmp/{name}.png")}).to_string();
+        }
+        provider.push(events);
+    }
+    provider.push(text_events(
+        "![home](/tmp/home.png)\n\n![model](/tmp/model.png)",
+    ));
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(provider.clone()),
+        PromptCompiler::new(PromptAssets::embedded().unwrap()),
+    );
+    let handle = registry.get_or_create("tool-request").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(client_run()),
+        })
+        .await
+        .unwrap();
+    let mut seqno = 1;
+    let mut received = BTreeMap::new();
+    let mut completed = 0;
+    let mut text = String::new();
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        if flags & connect::END_STREAM_FLAG != 0 {
+            assert_eq!(payload.as_ref(), b"{}");
+            break;
+        }
+        let message = match pb::AgentServerMessage::decode(payload).unwrap().message {
+            Some(pb::agent_server_message::Message::KvServerMessage(kv)) => {
+                if let Some(pb::kv_server_message::Message::SetBlobArgs(set)) = kv.message {
+                    if images.contains(&set.blob_data) {
+                        assert!(received.insert(set.blob_id, set.blob_data).is_none());
+                    }
+                }
+                kv_ack(kv.id)
+            }
+            Some(pb::agent_server_message::Message::ExecServerMessage(exec)) => {
+                let Some(pb::exec_server_message::Message::ReadArgs(args)) = exec.message else {
+                    panic!("expected Read")
+                };
+                let data = images[completed % 2].clone();
+                let success = pb::ReadSuccess {
+                    path: args.path.replace("/./", "/"),
+                    file_size: data.len() as i64,
+                    output: Some(pb::read_success::Output::Data(data)),
+                    ..Default::default()
+                };
+                pb::AgentClientMessage {
+                    message: Some(pb::agent_client_message::Message::ExecClientMessage(
+                        pb::ExecClientMessage {
+                            id: exec.id,
+                            message: Some(pb::exec_client_message::Message::ReadResult(
+                                pb::ReadResult {
+                                    result: Some(pb::read_result::Result::Success(success)),
+                                },
+                            )),
+                            ..Default::default()
+                        },
+                    )),
+                }
+            }
+            Some(pb::agent_server_message::Message::InteractionUpdate(update)) => {
+                match update.message {
+                    Some(pb::interaction_update::Message::ToolCallCompleted(done)) => {
+                        let Some(pb::tool_call::Tool::ReadToolCall(read)) =
+                            done.tool_call.and_then(|tool| tool.tool)
+                        else {
+                            panic!("expected completed Read")
+                        };
+                        let Some(pb::read_tool_result::Result::Success(success)) =
+                            read.result.and_then(|result| result.result)
+                        else {
+                            panic!("expected successful Read")
+                        };
+                        let Some(pb::read_tool_success::Output::DataBlobId(id)) = success.output
+                        else {
+                            panic!("expected image reference")
+                        };
+                        assert!(!success.exceeded_limit);
+                        assert_eq!(
+                            read.args.unwrap().path,
+                            ["/tmp/home.png", "/tmp/model.png"][completed % 2]
+                        );
+                        assert!(
+                            received.get(&id) == Some(&images[completed % 2]),
+                            "client must receive each image before the thumbnail refers to it"
+                        );
+                        completed += 1;
+                    }
+                    Some(pb::interaction_update::Message::TextDelta(delta)) => {
+                        text.push_str(&delta.text)
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        handle
+            .command(TransportCommand::Append {
+                seqno,
+                message: Box::new(message),
+            })
+            .await
+            .unwrap();
+        seqno += 1;
+    }
+    assert_eq!(completed, 3);
+    assert_eq!(received.len(), 2);
+    assert_eq!(text, "![home](/tmp/home.png)\n\n![model](/tmp/model.png)");
+    assert_eq!(provider.requests().len(), 4);
+    registry.shutdown().await;
+}
+
 fn tool_call_response(call_id: &str) -> Vec<ModelEvent> {
     vec![
         ModelEvent::Start {
@@ -1614,6 +1756,7 @@ async fn generate_image_with_reference_images_reads_edits_writes_and_returns_sav
     let mut read_paths = Vec::new();
     let mut saw_write = false;
     let mut completed_success: Option<pb::GenerateImageSuccess> = None;
+    let mut assistant_text = String::new();
 
     loop {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(10), output.recv())
@@ -1774,6 +1917,9 @@ async fn generate_image_with_reference_images_reads_edits_writes_and_returns_sav
                 }
             }
             Some(pb::agent_server_message::Message::InteractionUpdate(update)) => {
+                if let Some(pb::interaction_update::Message::TextDelta(delta)) = &update.message {
+                    assistant_text.push_str(&delta.text);
+                }
                 if let Some(pb::interaction_update::Message::ToolCallCompleted(completed)) =
                     update.message
                 {
@@ -1798,6 +1944,10 @@ async fn generate_image_with_reference_images_reads_edits_writes_and_returns_sav
     assert!(saw_write);
     let success = completed_success.expect("expected GenerateImageSuccess completion");
     assert_eq!(success.file_path, reported_saved_path);
+    assert_eq!(
+        assistant_text,
+        "all done\n\n![Generated image](<C:/Users/demo/.cursor/projects/app/assets/badge-2.png>)"
+    );
     assert_eq!(
         success.image_data,
         format!("data:image/png;base64,{encoded_generated}")
