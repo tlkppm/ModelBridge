@@ -197,16 +197,17 @@ impl ProviderQuotaService {
                 if is_cpamc {
                     let gateway_label =
                         clean_gateway_label(&provider.name, cpamc::DEFAULT_CPAMC_NAME);
-                    let mgmt_key = extract_management_key(&provider).or_else(|| {
-                        detected_cpamc_ref.and_then(|item| item.management_key.clone())
-                    });
+                    let detected = detected_cpamc_ref
+                        .filter(|item| local_cpamc_matches(&item.origin, &origin));
+                    let mgmt_key = extract_management_key(&provider)
+                        .or_else(|| detected.and_then(|item| item.management_key.clone()));
                     let cpamc_accounts = fetch_cpamc_quotas(
                         client,
                         remote_ref,
                         &origin,
                         gateway_label,
                         mgmt_key.as_deref(),
-                        detected_cpamc_ref,
+                        detected,
                     )
                     .await;
                     if !cpamc_accounts.is_empty() {
@@ -443,10 +444,18 @@ async fn fetch_cpamc_quotas(
         }
     }
 
+    if !is_loopback_origin(origin) {
+        return Vec::new();
+    }
     let local_cfg = if detected.is_some() {
         None
     } else {
-        cpamc::load_local_config().await
+        cpamc::load_local_config().await.filter(|cfg| {
+            reqwest::Url::parse(origin)
+                .ok()
+                .and_then(|url| url.port_or_known_default())
+                == Some(cfg.port)
+        })
     };
     let auth_dir = detected
         .and_then(|item| item.auth_dir.clone())
@@ -1358,16 +1367,35 @@ fn same_origin(left: &str, right: &str) -> bool {
     }
 }
 
+fn local_cpamc_matches(detected_origin: &str, provider_origin: &str) -> bool {
+    is_loopback_origin(provider_origin) && same_origin(detected_origin, provider_origin)
+}
+
 fn is_loopback_origin(origin: &str) -> bool {
     reqwest::Url::parse(origin)
         .ok()
         .and_then(|url| url.host_str().map(ToOwned::to_owned))
-        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1"))
+        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_gateways_never_inherit_local_cpamc_settings() {
+        let detected = "http://127.0.0.1:8317";
+        assert!(local_cpamc_matches(detected, detected));
+        assert!(!local_cpamc_matches(
+            detected,
+            "https://gateway.example:8317"
+        ));
+        assert!(!local_cpamc_matches(detected, "http://127.0.0.1:8318"));
+        assert!(!local_cpamc_matches(
+            detected,
+            "http://127.0.0.1.example:8317"
+        ));
+    }
 
     #[test]
     fn merges_same_provider_accounts_and_deduplicates_across_magpie_and_cpamc() {

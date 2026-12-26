@@ -608,6 +608,96 @@ fn picker_selection(parameters: &[ModelParameterValue]) -> Option<(u64, &str, bo
     Some((context?, effort?, fast.unwrap_or(false)))
 }
 
+fn native_context_variants(
+    local: &AvailableModel,
+    native: &AvailableModel,
+    label: impl Fn(&str) -> Option<String>,
+) -> Option<Vec<ModelVariant>> {
+    let contexts = &native
+        .parameter_definitions
+        .iter()
+        .find(|param| param.id == "context")?
+        .parameter_type
+        .as_ref()?
+        .enum_parameter
+        .as_ref()?
+        .values;
+    if contexts.is_empty()
+        || contexts
+            .iter()
+            .any(|option| parse_token_count(&option.value).unwrap_or(0) == 0)
+    {
+        return None;
+    }
+    let mut variants = Vec::with_capacity(native.variants.len());
+    for source in &native.variants {
+        let context = source
+            .parameter_values
+            .iter()
+            .find(|value| value.id == "context")?;
+        if !contexts.iter().any(|option| option.value == context.value)
+            || source.display_name.trim().is_empty()
+        {
+            return None;
+        }
+        let mut fields = Vec::new();
+        let mut slug = local.name.clone();
+        for param in &source.parameter_values {
+            if !native
+                .parameter_definitions
+                .iter()
+                .any(|def| def.id == param.id)
+                || param.id.is_empty()
+                || param.value.is_empty()
+                || param.id.contains([',', '=', '[', ']'])
+                || param.value.contains([',', '=', '[', ']'])
+            {
+                return None;
+            }
+            fields.push(format!("{}={}", param.id, param.value));
+            if param.value != "false" {
+                slug.push('-');
+                slug.push_str(if param.value == "true" {
+                    &param.id
+                } else {
+                    &param.value
+                });
+            }
+        }
+        let mut variant = source.clone();
+        variant.display_name = label(&source.display_name)?;
+        variant.display_name_outside_picker = source
+            .display_name_outside_picker
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .and_then(&label);
+        variant.variant_string_representation =
+            Some(format!("{}[{}]", local.name, fields.join(",")));
+        variant.legacy_slug = Some(slug);
+        if let Some(selection) = picker_selection(&source.parameter_values) {
+            if let Some(item) = local
+                .variants
+                .iter()
+                .find(|item| picker_selection(&item.parameter_values) == Some(selection))
+            {
+                variant.tooltip_data.clone_from(&item.tooltip_data);
+            }
+        }
+        variants.push(variant);
+    }
+    contexts
+        .iter()
+        .all(|option| {
+            variants.iter().any(|variant| {
+                variant
+                    .parameter_values
+                    .iter()
+                    .any(|param| param.id == "context" && param.value == option.value)
+            })
+        })
+        .then_some(variants)
+}
+
 fn apply_native_picker(local: &mut AvailableModel, model_id: &str, catalog: &[AvailableModel]) {
     let local_name = local.client_display_name.as_deref().unwrap_or_default();
     let Some(native) = native_picker(catalog, model_id, local_name) else {
@@ -640,6 +730,21 @@ fn apply_native_picker(local: &mut AvailableModel, model_id: &str, catalog: &[Av
                     .then(|| format!("{local_name}{suffix}"))
             })
     };
+    if let Some(variants) = native_context_variants(local, native, label) {
+        local.legacy_slugs = variants
+            .iter()
+            .filter_map(|item| item.legacy_slug.clone())
+            .collect();
+        local.variants = variants;
+        local
+            .parameter_definitions
+            .clone_from(&native.parameter_definitions);
+        if !custom_name {
+            local.client_display_name = Some(title.to_owned());
+            local.inputbox_short_model_name = Some(short.to_owned());
+        }
+        return;
+    }
     let mut choices = std::collections::HashMap::new();
     for variant in &native.variants {
         let Some(key) = picker_selection(&variant.parameter_values) else {
@@ -1287,6 +1392,69 @@ mod tests {
                 assert_eq!(variant, &expected);
             }
             assert_eq!(changes, 1);
+        }
+    }
+
+    #[test]
+    fn native_context_menu_follows_server_choices_defaults_and_labels() {
+        for show_length in [true, false] {
+            let config = model();
+            let mut local = available_model(&config);
+            let mut native = native_model(&config.model_id, &config.display_name, "", None);
+            let choices = [("271k".into(), "271K".into()), ("1m".into(), "1M".into())];
+            let mut parameters = model_parameters(&choices, true);
+            parameters[1].id = "effort".into();
+            native.parameter_definitions = parameters;
+            native.variants = choices
+                .iter()
+                .map(|(value, title)| {
+                    let suffix = if show_length {
+                        format!(" {title}")
+                    } else {
+                        String::new()
+                    };
+                    let mut choice = ModelVariant {
+                        display_name: format!("{}{} High", config.display_name, suffix),
+                        is_default_non_max_config: Some(value == "271k"),
+                        is_max_mode: value == "1m",
+                        is_default_max_config: Some(value == "1m"),
+                        ..Default::default()
+                    };
+                    for (id, value) in [
+                        ("context", value.as_str()),
+                        ("effort", "high"),
+                        ("fast", "false"),
+                    ] {
+                        choice.parameter_values.push(ModelParameterValue {
+                            id: id.into(),
+                            value: value.into(),
+                        });
+                    }
+                    choice
+                })
+                .collect();
+            apply_native_picker(&mut local, &config.model_id, std::slice::from_ref(&native));
+            assert_eq!(local.parameter_definitions, native.parameter_definitions);
+            assert_eq!(local.variants.len(), 2);
+            for (actual, expected) in local.variants.iter().zip(&native.variants) {
+                assert_eq!(actual.display_name, expected.display_name);
+                assert_eq!(actual.parameter_values, expected.parameter_values);
+                assert_eq!(
+                    actual.is_default_non_max_config,
+                    expected.is_default_non_max_config
+                );
+                assert_eq!(actual.is_default_max_config, expected.is_default_max_config);
+                assert!(actual
+                    .legacy_slug
+                    .as_deref()
+                    .unwrap()
+                    .starts_with(&config.model_hash));
+                assert!(actual
+                    .variant_string_representation
+                    .as_deref()
+                    .unwrap()
+                    .starts_with(&config.model_hash));
+            }
         }
     }
 

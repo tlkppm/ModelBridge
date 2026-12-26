@@ -633,6 +633,7 @@ export const api = {
   },
   dismissAd: (id: string, reason: string) => request<void>(`/promotions/${encodeURIComponent(id)}/dismissals`, { method: "POST", body: JSON.stringify({ reason }) }),
   models: () => request<Model[]>("/models"),
+  gatewaySetup: () => request<boolean>("/gateway-setup", { method: "POST" }),
   providers: () => request<ProviderConnection[]>("/providers"),
   createProvider: (input: ProviderConnectionInput) => request<ProviderConnection>("/providers", { method: "POST", body: JSON.stringify(input) }),
   updateProvider: (providerId: string, input: ProviderConnectionInput) => request<ProviderConnection>(`/providers/${encodeURIComponent(providerId)}`, { method: "PUT", body: JSON.stringify(input) }),

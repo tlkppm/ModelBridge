@@ -14,7 +14,7 @@ use crate::{
 };
 
 pub const DEFAULT_CPAMC_NAME: &str = "CPAMC";
-const DEFAULT_PORT: u16 = 8317;
+pub(crate) const DEFAULT_PORT: u16 = 8317;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +139,7 @@ pub fn normalize_origin(base_url: &str) -> Option<String> {
 pub async fn probe_cpamc_origin(origin: &str) -> bool {
     let client = match reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(PROBE_TIMEOUT)
         .build()
     {
@@ -159,7 +160,14 @@ pub async fn probe_cpamc_origin(origin: &str) -> bool {
         .is_some_and(|message| message.to_ascii_lowercase().contains("cli proxy api"))
 }
 
-fn load_config_from_candidates(exe_dir: Option<&Path>) -> Option<CpamcConfig> {
+pub(crate) async fn is_present() -> bool {
+    super::gateway_binary_exists("cli-proxy-api")
+        || config_candidates(None).iter().any(|path| path.is_file())
+        || running_cpamc_dir().await.is_some()
+        || probe_cpamc_origin(&format!("http://127.0.0.1:{DEFAULT_PORT}")).await
+}
+
+fn config_candidates(exe_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(dir) = exe_dir {
         candidates.push(dir.join("config.yaml"));
@@ -173,7 +181,11 @@ fn load_config_from_candidates(exe_dir: Option<&Path>) -> Option<CpamcConfig> {
                 .join("config.yaml"),
         );
     }
-    for path in candidates {
+    candidates
+}
+
+fn load_config_from_candidates(exe_dir: Option<&Path>) -> Option<CpamcConfig> {
+    for path in config_candidates(exe_dir) {
         if let Ok(raw) = fs::read_to_string(&path) {
             return Some(parse_cpamc_yaml(&raw));
         }

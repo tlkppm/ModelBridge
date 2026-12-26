@@ -96,7 +96,7 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 430,
+          "line": 434,
           "column": 53
         }
       ]
@@ -120,7 +120,7 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 262,
+          "line": 266,
           "column": 28
         }
       ]
@@ -196,7 +196,7 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 288,
+          "line": 292,
           "column": 30
         },
         {
@@ -335,7 +335,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 218,
+          "line": 219,
           "column": 22
         }
       ]
@@ -469,7 +469,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 52,
+          "line": 53,
           "column": 21
         }
       ]
@@ -512,6 +512,18 @@
           "file": "features/home/charts/DailyTokenUsageChart.tsx",
           "line": 77,
           "column": 40
+        }
+      ]
+    },
+    "0abc228154892d08": {
+      "source": "请填写有效的 HTTP 或 HTTPS 接口地址，不含账号、查询参数或管理页面。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 175,
+          "column": 55
         }
       ]
     },
@@ -558,7 +570,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 325,
+          "line": 329,
           "column": 22
         }
       ]
@@ -821,7 +833,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 354,
+          "line": 358,
           "column": 30
         }
       ]
@@ -929,22 +941,22 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 50,
+          "line": 51,
           "column": 40
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 268,
+          "line": 272,
           "column": 53
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 443,
+          "line": 447,
           "column": 68
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 462,
+          "line": 466,
           "column": 30
         }
       ]
@@ -963,6 +975,18 @@
           "file": "features/settings/ImageGenerationSettingsCard.tsx",
           "line": 413,
           "column": 32
+        }
+      ]
+    },
+    "12e94844ce3c9beb": {
+      "source": "无法打开官方下载页，请稍后重试。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 192,
+          "column": 106
         }
       ]
     },
@@ -1175,7 +1199,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 344,
+          "line": 348,
           "column": 18
         }
       ]
@@ -1490,7 +1514,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 133,
+          "line": 134,
           "column": 20
         }
       ]
@@ -2075,18 +2099,23 @@
           "column": 22
         },
         {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 123,
+          "column": 30
+        },
+        {
           "file": "features/models/LegacyModelImport.tsx",
           "line": 68,
           "column": 22
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 331,
+          "line": 335,
           "column": 16
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 483,
+          "line": 487,
           "column": 22
         },
         {
@@ -2157,7 +2186,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 493,
+          "line": 497,
           "column": 15
         }
       ]
@@ -2200,7 +2229,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 41,
+          "line": 42,
           "column": 21
         }
       ]
@@ -2283,12 +2312,12 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 307,
+          "line": 311,
           "column": 34
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 484,
+          "line": 488,
           "column": 23
         }
       ]
@@ -2461,7 +2490,7 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 265,
+          "line": 269,
           "column": 53
         }
       ]
@@ -2563,7 +2592,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 324,
+          "line": 328,
           "column": 26
         }
       ]
@@ -2959,12 +2988,12 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 146,
+          "line": 147,
           "column": 53
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 150,
+          "line": 151,
           "column": 51
         }
       ]
@@ -3009,12 +3038,12 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 296,
+          "line": 300,
           "column": 29
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 480,
+          "line": 484,
           "column": 16
         }
       ]
@@ -3201,6 +3230,18 @@
           "file": "features/models/CursorSettingsPage.tsx",
           "line": 350,
           "column": 22
+        }
+      ]
+    },
+    "463413f6ce98dff9": {
+      "source": "已有远程网关",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 148,
+          "column": 27
         }
       ]
     },
@@ -3846,7 +3887,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 49,
+          "line": 50,
           "column": 44
         }
       ]
@@ -3863,7 +3904,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 112,
+          "line": 113,
           "column": 59
         }
       ]
@@ -3904,7 +3945,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 133,
+          "line": 134,
           "column": 20
         }
       ]
@@ -4215,6 +4256,18 @@
         }
       ]
     },
+    "5ba6084bc4f7ecd6": {
+      "source": "选择本机安装或连接已部署的服务器。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 116,
+          "column": 15
+        }
+      ]
+    },
     "5ba65a74c4e792c5": {
       "source": "按类型",
       "kind": "text",
@@ -4296,7 +4349,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 192,
+          "line": 193,
           "column": 22
         }
       ]
@@ -4478,7 +4531,7 @@
       "refs": [
         {
           "file": "demo/api.ts",
-          "line": 262,
+          "line": 263,
           "column": 21
         },
         {
@@ -4590,7 +4643,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 686,
+          "line": 687,
           "column": 43
         }
       ]
@@ -4690,6 +4743,18 @@
           "file": "features/settings/CursorTtsSettingsCard.tsx",
           "line": 129,
           "column": 19
+        }
+      ]
+    },
+    "6621f9f7e2d3a278": {
+      "source": "请使用模型调用密钥，勿填写管理密钥。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 179,
+          "column": 81
         }
       ]
     },
@@ -4814,7 +4879,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 48,
+          "line": 49,
           "column": 47
         }
       ]
@@ -4990,7 +5055,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 445,
+          "line": 449,
           "column": 20
         }
       ]
@@ -5002,7 +5067,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 452,
+          "line": 456,
           "column": 28
         }
       ]
@@ -5151,12 +5216,12 @@
       "refs": [
         {
           "file": "demo/api.ts",
-          "line": 287,
+          "line": 288,
           "column": 21
         },
         {
           "file": "demo/api.ts",
-          "line": 290,
+          "line": 291,
           "column": 21
         }
       ]
@@ -5230,7 +5295,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 682,
+          "line": 683,
           "column": 43
         }
       ]
@@ -5278,7 +5343,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 230,
+          "line": 234,
           "column": 20
         }
       ]
@@ -5302,7 +5367,7 @@
       "refs": [
         {
           "file": "demo/api.ts",
-          "line": 312,
+          "line": 313,
           "column": 25
         }
       ]
@@ -5640,7 +5705,7 @@
       "refs": [
         {
           "file": "demo/api.ts",
-          "line": 259,
+          "line": 260,
           "column": 21
         }
       ]
@@ -5753,6 +5818,18 @@
         }
       ]
     },
+    "8744c28e857b0aa9": {
+      "source": "未检测到 CPAMC 或 Magpie。可以安装其中一个，也可以使用远程网关。直接使用模型 API 时可跳过。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 117,
+          "column": 15
+        }
+      ]
+    },
     "878a8ab176429a86": {
       "source": "查看说明",
       "kind": "text",
@@ -5789,7 +5866,7 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 405,
+          "line": 409,
           "column": 19
         }
       ]
@@ -5905,7 +5982,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 45,
+          "line": 46,
           "column": 29
         }
       ]
@@ -5970,6 +6047,18 @@
         }
       ]
     },
+    "8e24d7248846bd40": {
+      "source": "打开官方下载页",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 127,
+          "column": 39
+        }
+      ]
+    },
     "8e72ac7893e31c2f": {
       "source": "已复制 {label}",
       "kind": "template",
@@ -5996,7 +6085,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 406,
+          "line": 410,
           "column": 19
         }
       ]
@@ -6020,7 +6109,7 @@
       "refs": [
         {
           "file": "demo/api.ts",
-          "line": 301,
+          "line": 302,
           "column": 23
         },
         {
@@ -6105,7 +6194,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 44,
+          "line": 45,
           "column": 21
         }
       ]
@@ -6117,7 +6206,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 137,
+          "line": 138,
           "column": 20
         }
       ]
@@ -6146,7 +6235,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 43,
+          "line": 44,
           "column": 39
         }
       ]
@@ -6187,7 +6276,7 @@
       "refs": [
         {
           "file": "demo/api.ts",
-          "line": 268,
+          "line": 269,
           "column": 23
         },
         {
@@ -6267,7 +6356,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 169,
+          "line": 170,
           "column": 24
         }
       ]
@@ -6312,7 +6401,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 112,
+          "line": 113,
           "column": 70
         }
       ]
@@ -6326,6 +6415,18 @@
           "file": "features/models/CursorSettingsPage.tsx",
           "line": 869,
           "column": 21
+        }
+      ]
+    },
+    "93f1a3c1b57ff475": {
+      "source": "在本机安装",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 148,
+          "column": 41
         }
       ]
     },
@@ -6557,6 +6658,18 @@
         }
       ]
     },
+    "9c109ce4741801b5": {
+      "source": "接入网关",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 108,
+          "column": 12
+        }
+      ]
+    },
     "9c41b3a9e12ac994": {
       "source": "思考强度",
       "kind": "text",
@@ -6694,7 +6807,7 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 214,
+          "line": 215,
           "column": 20
         }
       ]
@@ -6836,7 +6949,7 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 334,
+          "line": 338,
           "column": 16
         },
         {
@@ -6942,6 +7055,18 @@
         }
       ]
     },
+    "a368e733faa6cfde": {
+      "source": "已保存网关连接，添加模型时可以选择该供应商。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 98,
+          "column": 22
+        }
+      ]
+    },
     "a37778f17c5f3ee5": {
       "source": "已取消",
       "kind": "text",
@@ -6980,6 +7105,18 @@
           "file": "features/calls/CallDetails.tsx",
           "line": 551,
           "column": 26
+        }
+      ]
+    },
+    "a3cb1c6baf4baff2": {
+      "source": "多账号网关",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 165,
+          "column": 59
         }
       ]
     },
@@ -7023,6 +7160,18 @@
           "file": "features/models/CursorSettingsPage.tsx",
           "line": 295,
           "column": 20
+        }
+      ]
+    },
+    "a5e6579b660033e9": {
+      "source": "填写网关根地址或以 /v1 结尾的地址。推荐使用 HTTPS。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 174,
+          "column": 25
         }
       ]
     },
@@ -7368,12 +7517,12 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 360,
+          "line": 364,
           "column": 31
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 363,
+          "line": 367,
           "column": 29
         }
       ]
@@ -7453,12 +7602,12 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 158,
+          "line": 159,
           "column": 31
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 162,
+          "line": 163,
           "column": 29
         },
         {
@@ -8015,12 +8164,12 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 146,
+          "line": 147,
           "column": 41
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 150,
+          "line": 151,
           "column": 39
         }
       ]
@@ -8116,6 +8265,18 @@
           "file": "features/models/CursorSettingsPage.tsx",
           "line": 894,
           "column": 21
+        }
+      ]
+    },
+    "bebdb63246d19d0a": {
+      "source": "接入模型网关",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 114,
+          "column": 18
         }
       ]
     },
@@ -8569,8 +8730,20 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 352,
+          "line": 356,
           "column": 31
+        }
+      ]
+    },
+    "cc2a6f61f57857a2": {
+      "source": "请下载并启动 Magpie，然后在 Grok Build 配置页刷新供应商连接。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 189,
+          "column": 21
         }
       ]
     },
@@ -8802,7 +8975,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 492,
+          "line": 496,
           "column": 15
         }
       ]
@@ -8823,8 +8996,13 @@
           "column": 22
         },
         {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 173,
+          "column": 35
+        },
+        {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 401,
+          "line": 405,
           "column": 57
         }
       ]
@@ -8892,6 +9070,18 @@
         }
       ]
     },
+    "d6ac64ff8b41654c": {
+      "source": "无法检查网关，可在供应商连接中手动设置。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 53,
+          "column": 36
+        }
+      ]
+    },
     "d774eb83849011ef": {
       "source": "前往设置",
       "kind": "text",
@@ -8945,6 +9135,18 @@
         }
       ]
     },
+    "d89318e01712bcf5": {
+      "source": "保存连接失败，请检查地址和密钥。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 192,
+          "column": 82
+        }
+      ]
+    },
     "d896c62fb6712bda": {
       "source": "启用 {model}",
       "kind": "template",
@@ -8966,7 +9168,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 59,
+          "line": 60,
           "column": 23
         }
       ]
@@ -9014,12 +9216,12 @@
       "refs": [
         {
           "file": "demo/api.ts",
-          "line": 250,
+          "line": 251,
           "column": 58
         },
         {
           "file": "demo/api.ts",
-          "line": 255,
+          "line": 256,
           "column": 21
         }
       ]
@@ -9094,12 +9296,12 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 410,
+          "line": 414,
           "column": 63
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 415,
+          "line": 419,
           "column": 30
         }
       ]
@@ -9317,7 +9519,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 47,
+          "line": 48,
           "column": 29
         }
       ]
@@ -9329,7 +9531,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 129,
+          "line": 130,
           "column": 20
         }
       ]
@@ -9577,7 +9779,7 @@
         },
         {
           "file": "shell/AppLayout.tsx",
-          "line": 44,
+          "line": 45,
           "column": 44
         }
       ]
@@ -9717,7 +9919,7 @@
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 401,
+          "line": 405,
           "column": 41
         }
       ]
@@ -9930,7 +10132,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 293,
+          "line": 297,
           "column": 29
         }
       ]
@@ -9956,6 +10158,18 @@
           "file": "features/models/CursorModelEditor.tsx",
           "line": 567,
           "column": 50
+        }
+      ]
+    },
+    "ec2ad3e1dda86b0b": {
+      "source": "HTTP 会明文传输密钥，仅在可信网络中使用。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 183,
+          "column": 87
         }
       ]
     },
@@ -10043,7 +10257,7 @@
       "refs": [
         {
           "file": "shell/AppLayout.tsx",
-          "line": 142,
+          "line": 143,
           "column": 64
         }
       ]
@@ -10216,6 +10430,18 @@
         }
       ]
     },
+    "f5dede740ee08b61": {
+      "source": "保存连接",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 127,
+          "column": 27
+        }
+      ]
+    },
     "f5ecd0314fc421c0": {
       "source": "仅借用连接的地址、密钥和自定义 Headers，不修改聊天模型标识。插件连接不受支持。",
       "kind": "text",
@@ -10262,6 +10488,18 @@
         }
       ]
     },
+    "f6783c4069d36e8d": {
+      "source": "CPAMC 是 CLIProxyAPI 的管理面板。请下载并启动 CLIProxyAPI，然后在 Grok Build 配置页刷新供应商连接。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 188,
+          "column": 21
+        }
+      ]
+    },
     "f69273dbbebfb3a1": {
       "source": "格式化",
       "kind": "text",
@@ -10298,12 +10536,12 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 223,
-          "column": 20
+          "line": 226,
+          "column": 22
         },
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 324,
+          "line": 328,
           "column": 39
         }
       ]
@@ -10499,7 +10737,7 @@
       "refs": [
         {
           "file": "features/models/ProviderConnectionsCard.tsx",
-          "line": 172,
+          "line": 173,
           "column": 24
         }
       ]
@@ -10582,6 +10820,11 @@
       "kind": "text",
       "placeholders": [],
       "refs": [
+        {
+          "file": "features/models/GatewaySetup.tsx",
+          "line": 123,
+          "column": 40
+        },
         {
           "file": "features/models/LegacyModelImport.tsx",
           "line": 110,

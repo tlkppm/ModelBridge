@@ -25,6 +25,27 @@ use self::{ca::CaManager, proxy::ProxyRuntime};
 
 const UI_PATCH_WATCH_INTERVAL: Duration = Duration::from_secs(30);
 
+fn gateway_binary_exists(name: &str) -> bool {
+    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .collect::<Vec<_>>();
+    if let Some(home) = dirs::home_dir() {
+        dirs.extend([
+            home.join(".local/bin"),
+            home.join("bin"),
+            home.join(".magpie/bin"),
+        ]);
+    }
+    #[cfg(unix)]
+    dirs.extend([
+        std::path::PathBuf::from("/opt/homebrew/bin"),
+        std::path::PathBuf::from("/usr/local/bin"),
+    ]);
+    dirs.iter().any(|dir| dir.join(&executable).is_file())
+}
+
 pub(crate) fn proxy_host_allowed(host: &str) -> bool {
     proxy::is_cursor_host(host)
 }

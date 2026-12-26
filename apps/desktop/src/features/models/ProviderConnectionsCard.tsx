@@ -22,6 +22,7 @@ import {
   notify,
 } from "../../components/ui";
 import { cn } from "../../shared/lib/cn";
+import { GatewaySetup } from "./GatewaySetup";
 
 const emptyInput = (): ProviderConnectionInput => ({
   name: "",
@@ -218,10 +219,13 @@ export function ProviderConnectionsCard({
         description={t("复用接口地址、API Key 与自定义请求头，修改后将同步更新关联模型")}
         icon={<Link2 className="h-4 w-4" />}
         action={
-          <Button variant="default" size="sm" disabled={disabled} onClick={openCreate}>
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t("新增供应商")}</span>
-          </Button>
+          <div className="flex items-center gap-1">
+            <GatewaySetup onChanged={onChanged} disabled={disabled || busy} />
+            <Button variant="default" size="sm" disabled={disabled} onClick={openCreate}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t("新增供应商")}</span>
+            </Button>
+          </div>
         }
         noPadding={providers.length > 0}
       >

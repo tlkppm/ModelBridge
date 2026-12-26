@@ -729,6 +729,17 @@ impl Store {
         Ok(settings)
     }
 
+    pub(crate) async fn claim_gateway_setup(&self) -> Result<bool> {
+        let _write = self.writes.lock().await;
+        let result = sqlx::query(
+            "INSERT INTO service_settings(setting_key, value_json, updated_at_ms) VALUES ('gateway_setup_seen', 'true', ?) ON CONFLICT(setting_key) DO NOTHING",
+        )
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub async fn magpie_auto_dismissed(&self) -> Result<bool> {
         let value = sqlx::query_scalar::<_, String>(
             "SELECT value_json FROM service_settings WHERE setting_key = ?",
@@ -928,6 +939,19 @@ mod tests {
             .unwrap();
         assert_eq!(saved.mode, ProxyMode::Custom);
         assert_eq!(saved.address, "http://127.0.0.1:7890");
+    }
+
+    #[tokio::test]
+    async fn gateway_setup_is_claimed_once_across_windows_and_restarts() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", directory.path().join("test.db").display());
+        let store = Store::connect(&url).await.unwrap();
+        let (first, second) =
+            tokio::join!(store.claim_gateway_setup(), store.claim_gateway_setup());
+        assert_ne!(first.unwrap(), second.unwrap());
+        drop(store);
+        let reopened = Store::connect(&url).await.unwrap();
+        assert!(!reopened.claim_gateway_setup().await.unwrap());
     }
 
     #[tokio::test]

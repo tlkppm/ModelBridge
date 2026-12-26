@@ -135,6 +135,7 @@ export function installDemoApi() {
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const body = await readBody(input, init);
 
+    if (path === "/gateway-setup") return json(false);
     if (path === "/promotions") return json({ slots: [] });
     if (path === "/plugins") return json([]);
     if (path === "/plugins/runtime" && method === "GET") return json({

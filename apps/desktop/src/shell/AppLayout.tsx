@@ -20,6 +20,7 @@ import {
 import { cn } from "../shared/lib/cn";
 import { appStore, useAppStore } from "../shared/store/appStore";
 import { useUpdateStore } from "../shared/store/updateStore";
+import { GatewaySetup } from "../features/models/GatewaySetup";
 
 type NavEntry =
   | {
@@ -180,6 +181,7 @@ export function AppLayout() {
           cacheNodeClassName="flex h-full w-full flex-col overflow-hidden"
         />
       </main>
+      <GatewaySetup />
     </div>
   );
 }

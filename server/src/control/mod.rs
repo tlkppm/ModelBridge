@@ -130,6 +130,7 @@ pub fn api_router(service: ControlService) -> Router {
             "/__byok-api__/api/providers",
             get(providers::list).post(providers::create),
         )
+        .route("/__byok-api__/api/gateway-setup", post(providers::gateway_setup))
         .route(
             "/__byok-api__/api/providers/{provider_id}",
             put(providers::update).delete(providers::remove),

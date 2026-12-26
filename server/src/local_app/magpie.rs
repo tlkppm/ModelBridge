@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub const MAGPIE_PROVIDER_NAME: &str = "Magpie";
-const DEFAULT_MAGPIE_PORT: u16 = 3425;
+pub(crate) const DEFAULT_MAGPIE_PORT: u16 = 3425;
 const DEFAULT_MAGPIE_API_KEY: &str = "magpie-local";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +73,19 @@ pub async fn sync_magpie_provider(store: &Store) -> Result<Option<ProviderConnec
         "auto-registered running Magpie gateway as provider connection"
     );
     Ok(Some(created))
+}
+
+pub(crate) async fn is_present() -> bool {
+    super::gateway_binary_exists("magpie")
+        || super::gateway_binary_exists("magpie-cli")
+        || magpie_config_dir().is_some_and(|dir| {
+            dir.join("gateway.json").is_file() || dir.join("caller-keys.json").is_file()
+        })
+        || is_magpie_process_running(None).await
+        || probe_magpie_root(DEFAULT_MAGPIE_PORT)
+            .await
+            .and_then(|probe| probe.name)
+            .is_some_and(|name| name.eq_ignore_ascii_case(MAGPIE_PROVIDER_NAME))
 }
 
 pub async fn detect_running_magpie() -> Option<DetectedMagpieGateway> {
@@ -187,6 +200,7 @@ fn is_loopback_port(base_url: &str, port: u16) -> bool {
 async fn probe_magpie_root(port: u16) -> Option<MagpieRootProbe> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(900))
         .build()
         .ok()?;
