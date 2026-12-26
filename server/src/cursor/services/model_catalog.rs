@@ -592,11 +592,11 @@ fn native_picker<'a>(
     best
 }
 
-fn picker_selection(variant: &ModelVariant) -> Option<(u64, &str, bool)> {
+fn picker_selection(parameters: &[ModelParameterValue]) -> Option<(u64, &str, bool)> {
     let mut context = None;
     let mut effort = None;
     let mut fast = None;
-    for parameter in &variant.parameter_values {
+    for parameter in parameters {
         let value = parameter.value.trim();
         match parameter.id.as_str() {
             "context" if context.is_none() => context = Some(parse_token_count(value)?),
@@ -642,7 +642,7 @@ fn apply_native_picker(local: &mut AvailableModel, model_id: &str, catalog: &[Av
     };
     let mut choices = std::collections::HashMap::new();
     for variant in &native.variants {
-        let Some(key) = picker_selection(variant) else {
+        let Some(key) = picker_selection(&variant.parameter_values) else {
             continue;
         };
         if !variant.display_name.trim().is_empty() {
@@ -654,7 +654,7 @@ fn apply_native_picker(local: &mut AvailableModel, model_id: &str, catalog: &[Av
     }
     let mut matched = false;
     for variant in &mut local.variants {
-        let Some(key) = picker_selection(variant) else {
+        let Some(key) = picker_selection(&variant.parameter_values) else {
             continue;
         };
         let Some(Some(source)) = choices
@@ -1275,7 +1275,7 @@ mod tests {
             assert_eq!(local.variants.len(), original.variants.len());
             let mut changes = 0;
             for (variant, mut expected) in local.variants.iter().zip(original.variants) {
-                if picker_selection(variant) == Some((1_000_000, "high", false)) {
+                if picker_selection(&variant.parameter_values) == Some((1_000_000, "high", false)) {
                     expected
                         .display_name
                         .clone_from(&source.variants[0].display_name);
@@ -1301,7 +1301,9 @@ mod tests {
         let variant = local
             .variants
             .iter()
-            .find(|variant| picker_selection(variant) == Some((375_000, "high", true)))
+            .find(|variant| {
+                picker_selection(&variant.parameter_values) == Some((375_000, "high", true))
+            })
             .unwrap();
         assert!(variant.display_name.contains("High Fast"));
         assert!(!variant.display_name.contains("375K"));
