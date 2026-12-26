@@ -70,6 +70,8 @@ struct AvailableModel {
     variants: Vec<ModelVariant>,
     #[prost(string, repeated, tag = "36")]
     legacy_slugs: Vec<String>,
+    #[prost(string, repeated, tag = "37")]
+    id_aliases: Vec<String>,
     #[prost(int32, optional, tag = "38")]
     named_model_section_index: Option<i32>,
     #[prost(string, optional, tag = "41")]
@@ -266,18 +268,36 @@ pub async fn available_models(
         plugin_model_count = plugin_models.len(),
         "appending BYOK models to Cursor AvailableModels"
     );
-    let mut available_models = models.iter().map(available_model).collect::<Vec<_>>();
-    available_models.extend(plugin_models.iter().map(available_plugin_model));
-    let local = AvailableModelsAddition {
-        model_names: models
-            .iter()
-            .map(|model| model.model_hash.clone())
-            .chain(plugin_models.iter().map(|model| model.id.clone()))
-            .collect(),
-        models: available_models,
+    let upstream = proxy::forward_buffered(&proxy, request).await;
+    let mut local = AvailableModelsAddition::default();
+    let entries = models
+        .iter()
+        .map(|model| (model.model_id.as_str(), available_model(model)))
+        .chain(
+            plugin_models
+                .iter()
+                .map(|model| (model.model_id.as_str(), available_plugin_model(model))),
+        );
+    let native = match &upstream {
+        Ok(response) if response.status.is_success() => {
+            let (_, payload) = unary_payload(&response.body)?;
+            match AvailableModelsAddition::decode(payload) {
+                Ok(catalog) => catalog.models,
+                Err(error) => {
+                    tracing::debug!(%error, "could not read native model picker metadata");
+                    Vec::new()
+                }
+            }
+        }
+        _ => Vec::new(),
+    };
+    for (model_id, mut model) in entries {
+        apply_native_picker(&mut model, model_id, &native);
+        local.model_names.push(model.name.clone());
+        local.models.push(model);
     }
-    .encode_to_vec();
-    match proxy::forward_buffered(&proxy, request).await {
+    let local = local.encode_to_vec();
+    match upstream {
         Ok(upstream) => merge_available_models_response(upstream, local),
         Err(error) => {
             tracing::debug!(%error, "Cursor AvailableModels upstream unavailable; using local catalog");
@@ -522,6 +542,155 @@ fn unary_payload(body: &Bytes) -> Result<(bool, &[u8])> {
     Ok((true, &body[5..]))
 }
 
+fn picker_key(value: &str) -> String {
+    value
+        .split([' ', '_', '-', '.'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase()
+}
+
+fn native_picker<'a>(
+    models: &'a [AvailableModel],
+    model_id: &str,
+    display_name: &str,
+) -> Option<&'a AvailableModel> {
+    let model_id = model_id.trim();
+    let id = model_id.rsplit('/').next()?;
+    let id_key = picker_key(id);
+    let label_key = picker_key(display_name);
+    let mut best = None;
+    let mut best_score = 0;
+    for model in models.iter().filter(|model| !model.variants.is_empty()) {
+        let mut ids = std::iter::once(model.name.as_str())
+            .chain(model.server_model_name.as_deref())
+            .chain(model.id_aliases.iter().map(String::as_str));
+        let mut labels = ids.clone().chain(model.client_display_name.as_deref());
+        let score = if !model_id.is_empty() && model.name.eq_ignore_ascii_case(model_id) {
+            5
+        } else if !model_id.is_empty()
+            && ids.clone().any(|name| name.eq_ignore_ascii_case(model_id))
+        {
+            4
+        } else if !id.is_empty() && ids.any(|name| name.eq_ignore_ascii_case(id)) {
+            3
+        } else if !id_key.is_empty() && labels.clone().any(|name| picker_key(name) == id_key) {
+            2
+        } else if !label_key.is_empty() && labels.any(|name| picker_key(name) == label_key) {
+            1
+        } else {
+            continue;
+        };
+        if score > best_score {
+            best = Some(model);
+            best_score = score;
+        } else if score == best_score {
+            best = None;
+        }
+    }
+    best
+}
+
+fn picker_selection(variant: &ModelVariant) -> Option<(u64, &str, bool)> {
+    let mut context = None;
+    let mut effort = None;
+    let mut fast = None;
+    for parameter in &variant.parameter_values {
+        let value = parameter.value.trim();
+        match parameter.id.as_str() {
+            "context" if context.is_none() => context = Some(parse_token_count(value)?),
+            "effort" | "reasoning" if effort.is_none() => effort = Some(value),
+            "fast" if fast.is_none() => fast = Some(value.parse::<bool>().ok()?),
+            _ => return None,
+        }
+    }
+    Some((context?, effort?, fast.unwrap_or(false)))
+}
+
+fn apply_native_picker(local: &mut AvailableModel, model_id: &str, catalog: &[AvailableModel]) {
+    let local_name = local.client_display_name.as_deref().unwrap_or_default();
+    let Some(native) = native_picker(catalog, model_id, local_name) else {
+        return;
+    };
+    let title = native
+        .client_display_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&native.name);
+    let short = native
+        .inputbox_short_model_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title);
+    let local_key = picker_key(local_name);
+    let custom_name = ![title, short, &native.name, model_id]
+        .iter()
+        .any(|name| picker_key(name) == local_key);
+    let label = |text: &str| {
+        if !custom_name {
+            return Some(text.to_owned());
+        }
+        [title, short]
+            .into_iter()
+            .filter(|base| !base.is_empty())
+            .find_map(|base| {
+                let suffix = text.strip_prefix(base)?;
+                (suffix.is_empty() || suffix.starts_with([' ', '<']))
+                    .then(|| format!("{local_name}{suffix}"))
+            })
+    };
+    let mut choices = std::collections::HashMap::new();
+    for variant in &native.variants {
+        let Some(key) = picker_selection(variant) else {
+            continue;
+        };
+        if !variant.display_name.trim().is_empty() {
+            choices
+                .entry((key, variant.is_max_mode))
+                .and_modify(|item| *item = None)
+                .or_insert(Some(variant));
+        }
+    }
+    let mut matched = false;
+    for variant in &mut local.variants {
+        let Some(key) = picker_selection(variant) else {
+            continue;
+        };
+        let Some(Some(source)) = choices
+            .get(&(key, variant.is_max_mode))
+            .or_else(|| choices.get(&(key, !variant.is_max_mode)))
+        else {
+            continue;
+        };
+        let Some(menu) = label(&source.display_name) else {
+            continue;
+        };
+        variant.display_name = menu;
+        variant.display_name_outside_picker = source
+            .display_name_outside_picker
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(label);
+        matched = true;
+    }
+    if !matched {
+        return;
+    }
+    if !custom_name {
+        local.client_display_name = Some(title.to_owned());
+        local.inputbox_short_model_name = Some(short.to_owned());
+    }
+    for param in &mut local.parameter_definitions {
+        if let Some(source) = native.parameter_definitions.iter().find(|source| {
+            (source.id == param.id || (param.id == "reasoning" && source.id == "effort"))
+                && !source.name.trim().is_empty()
+        }) {
+            param.name.clone_from(&source.name);
+        }
+    }
+}
+
 fn available_model(model: &ModelConfig) -> AvailableModel {
     let contexts = context_options(model.context_window_tokens);
     let default_context = model
@@ -576,6 +745,7 @@ fn available_model(model: &ModelConfig) -> AvailableModel {
         parameter_definitions: model_parameters(&contexts, true),
         variants,
         legacy_slugs,
+        id_aliases: Vec::new(),
         named_model_section_index: Some(1),
         vendor_name: Some("cursor".into()),
         vendor: Some(AvailableModelVendor {
@@ -709,7 +879,6 @@ fn model_variants(
                     display_name,
                     &variant_tooltip,
                     context,
-                    context_name,
                     *effort,
                     fast,
                 ));
@@ -724,14 +893,10 @@ fn model_variant(
     display_name: &str,
     tooltip: &TooltipData,
     context: &str,
-    context_name: &str,
     effort: Option<(&str, &str)>,
     fast: bool,
 ) -> ModelVariant {
-    let mut suffix = Vec::with_capacity(3);
-    if context != DEFAULT_CONTEXT {
-        suffix.push(context_name);
-    }
+    let mut suffix = Vec::with_capacity(2);
     if let Some((_, effort_name)) = effort {
         suffix.push(effort_name);
     }
@@ -764,12 +929,12 @@ fn model_variant(
     });
     ModelVariant {
         parameter_values,
-        display_name: display_name.clone(),
+        display_name,
         is_max_mode: false,
         is_default_max_config: is_default.then_some(true),
         is_default_non_max_config: is_default.then_some(true),
         tooltip_data: Some(tooltip.clone()),
-        display_name_outside_picker: Some(display_name),
+        display_name_outside_picker: None,
         variant_string_representation: Some(match effort {
             Some((effort, _)) => {
                 format!("{name}[context={context},reasoning={effort},fast={fast}]")
@@ -901,6 +1066,7 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
         parameter_definitions: model_parameters(&contexts, true),
         variants,
         legacy_slugs,
+        id_aliases: Vec::new(),
         named_model_section_index: Some(1),
         vendor_name: Some(model.provider_type.clone()),
         vendor: Some(AvailableModelVendor {
@@ -1038,6 +1204,152 @@ mod tests {
             nudge.models_with_no_default_switch,
             vec!["local-model-hash"]
         );
+    }
+
+    fn native_model(id: &str, name: &str, menu: &str, outside: Option<&str>) -> AvailableModel {
+        AvailableModel {
+            name: id.into(),
+            client_display_name: Some(name.into()),
+            parameter_definitions: vec![ModelParameterDefinition {
+                id: "effort".into(),
+                name: "Reasoning".into(),
+                ..Default::default()
+            }],
+            variants: vec![ModelVariant {
+                parameter_values: vec![
+                    ModelParameterValue {
+                        id: "effort".into(),
+                        value: "high".into(),
+                    },
+                    ModelParameterValue {
+                        id: "context".into(),
+                        value: "1000000".into(),
+                    },
+                ],
+                display_name: menu.into(),
+                display_name_outside_picker: outside.map(str::to_owned),
+                legacy_slug: Some("official-slug".into()),
+                variant_string_representation: Some("official-route".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn picker_follows_each_native_variant_without_changing_local_selection() {
+        let native = AvailableModelsAddition {
+            models: (1..=4)
+                .map(|index| {
+                    let name = format!("Example {index}.0");
+                    let menu = if index % 2 == 0 {
+                        format!("{name} 1M High")
+                    } else {
+                        format!("{name} High")
+                    };
+                    let outside = (index > 2).then(|| format!("{name} Compact"));
+                    let mut entry =
+                        native_model(&picker_key(&name), &name, &menu, outside.as_deref());
+                    entry.variants[0].is_max_mode = index % 2 == 0;
+                    entry
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let catalog = AvailableModelsAddition::decode(native.encode_to_vec().as_slice()).unwrap();
+        for source in &catalog.models {
+            let display = source.client_display_name.as_deref().unwrap();
+            let config = ModelConfig {
+                model_id: format!("vendor/{}", display.to_lowercase().replace(' ', "-")),
+                display_name: display.to_lowercase(),
+                ..model()
+            };
+            let mut local = available_model(&config);
+            let original = local.clone();
+            apply_native_picker(&mut local, &config.model_id, &catalog.models);
+            assert_eq!(local.parameter_definitions[1].name, "Reasoning");
+            assert_eq!(local.name, original.name);
+            assert_eq!(local.server_model_name, original.server_model_name);
+            assert_eq!(local.legacy_slugs, original.legacy_slugs);
+            assert_eq!(local.model_picker_badges, original.model_picker_badges);
+            assert_eq!(local.variants.len(), original.variants.len());
+            let mut changes = 0;
+            for (variant, mut expected) in local.variants.iter().zip(original.variants) {
+                if picker_selection(variant) == Some((1_000_000, "high", false)) {
+                    expected
+                        .display_name
+                        .clone_from(&source.variants[0].display_name);
+                    expected
+                        .display_name_outside_picker
+                        .clone_from(&source.variants[0].display_name_outside_picker);
+                    changes += 1;
+                }
+                assert_eq!(variant, &expected);
+            }
+            assert_eq!(changes, 1);
+        }
+    }
+
+    #[test]
+    fn custom_context_keeps_its_value_and_tooltip_without_forcing_a_name_suffix() {
+        let config = ModelConfig {
+            context_window_tokens: Some(375_000),
+            ..model()
+        };
+        let mut local = available_model(&config);
+        apply_native_picker(&mut local, &config.model_id, &[]);
+        let variant = local
+            .variants
+            .iter()
+            .find(|variant| picker_selection(variant) == Some((375_000, "high", true)))
+            .unwrap();
+        assert!(variant.display_name.contains("High Fast"));
+        assert!(!variant.display_name.contains("375K"));
+        assert!(variant.display_name_outside_picker.is_none());
+        assert!(variant
+            .tooltip_data
+            .as_ref()
+            .unwrap()
+            .markdown_content
+            .as_deref()
+            .unwrap()
+            .contains("375k context window"));
+        assert!(variant
+            .variant_string_representation
+            .as_deref()
+            .unwrap()
+            .contains("context=375000"));
+    }
+
+    #[test]
+    fn picker_preserves_aliases_and_skips_ambiguous_or_unsupported_variants() {
+        let mut source = native_model("native-id", "Native", "Native 1M High", Some("Native High"));
+        source.id_aliases.push("upstream-model".into());
+        let mut local = available_model(&model());
+        let original = local.clone();
+        apply_native_picker(&mut local, "unrelated", std::slice::from_ref(&source));
+        assert_eq!(local, original);
+        apply_native_picker(
+            &mut local,
+            "upstream-model",
+            &[source.clone(), source.clone()],
+        );
+        assert_eq!(local, original);
+        let mut unknown = source.clone();
+        unknown.variants[0]
+            .parameter_values
+            .push(ModelParameterValue {
+                id: "future".into(),
+                value: "on".into(),
+            });
+        apply_native_picker(&mut local, "upstream-model", &[unknown]);
+        assert_eq!(local, original);
+        apply_native_picker(&mut local, "upstream-model", &[source]);
+        assert!(local
+            .variants
+            .iter()
+            .any(|variant| variant.display_name == "Local Model 1M High"
+                && variant.display_name_outside_picker.as_deref() == Some("Local Model High")));
     }
 
     #[test]
