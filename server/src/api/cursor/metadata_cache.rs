@@ -8,10 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::{
-    body::Bytes,
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
-};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
@@ -286,6 +283,7 @@ impl MetadataCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Bytes;
 
     fn request() -> reqwest::Request {
         let url = format!("https://example.invalid{BOOTSTRAP_STATSIG_PATH}");
