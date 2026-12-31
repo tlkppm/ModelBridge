@@ -190,6 +190,72 @@ fn cursor_user_image_uses_image_field() {
 }
 
 #[test]
+fn unavailable_checkpoint_images_keep_text_and_do_not_disclose_sources() {
+    let wire = json!({
+        "role": "user",
+        "content": [
+            {"type":"text", "text":"before"},
+            {"type":"image"},
+            {"type":"image", "image":null, "data":"AQID", "mimeType":"image/png"},
+            {"type":"image", "image":{}},
+            {"type":"image", "image":"   "},
+            {"type":"file", "mediaType":"image/png", "data":[256]},
+            {"type":"image", "image":"https://example.invalid/hidden"},
+            {"type":"image", "image":"file:///hidden"},
+            {"type":"image_ref", "attachment_path":"/hidden"},
+            {"type":"image_ref", "blob_key":"inline-image/hidden", "note":"hidden"},
+            {"type":"text", "text":"[An image is attached here.]", "providerOptions":{"cursor":{"imageRef":{"attachmentPath":"/hidden"}}}},
+            {"type":"text", "text":"after", "providerOptions":{"cursor":{"imageRef":{"blobKey":"invalid"}}}},
+            {"type":"text", "providerOptions":{"cursor":{"imageRef":{}}}}
+        ]
+    });
+    let message = decode(&serde_json::to_vec(&wire).unwrap(), "history".into()).unwrap();
+    let MessageContent::Parts { parts } = message.content else {
+        panic!("expected parts");
+    };
+    assert_eq!(parts.len(), 14);
+    assert_eq!(
+        parts[0],
+        ContentPart::Text {
+            text: "before".into()
+        }
+    );
+    assert_eq!(
+        parts[2],
+        ContentPart::Image {
+            mime_type: "image/png".into(),
+            data: vec![1, 2, 3]
+        }
+    );
+    assert_eq!(
+        parts[11],
+        ContentPart::Text {
+            text: "after".into()
+        }
+    );
+    for index in [1, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13] {
+        assert_eq!(
+            parts[index],
+            ContentPart::Text {
+                text: "[Historical image unavailable]".into()
+            }
+        );
+    }
+}
+
+#[test]
+fn image_recovery_does_not_hide_other_message_errors() {
+    for invalid in [
+        json!({"type":"text"}),
+        json!({"type":"unsupported"}),
+        json!({}),
+    ] {
+        let wire = json!({"role":"user", "content":[{"type":"image"}, invalid]});
+        assert!(decode(&serde_json::to_vec(&wire).unwrap(), "history".into()).is_err());
+    }
+}
+
+#[test]
 fn repeated_cursor_wire_ids_do_not_merge_distinct_tool_rounds() {
     fn assistant(call_id: &str, internal_id: &str) -> CanonicalMessage {
         let wire = json!({

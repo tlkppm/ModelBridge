@@ -305,7 +305,7 @@ pub async fn consume_model_cycle(
         .collect::<Vec<_>>();
     if finish_reason == FinishReason::Length {
         return Err(terminal_failure(
-            RunFailure::Provider("model stopped before completing the response".into()),
+            RunFailure::Provider(crate::ProviderFailure::INCOMPLETE_RESPONSE.into()),
             text,
             reasoning,
             usage,

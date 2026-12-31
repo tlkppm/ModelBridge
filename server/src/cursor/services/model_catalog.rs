@@ -258,17 +258,19 @@ pub async fn available_models(
     Extension(proxy): Extension<CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
+    let upstream = proxy::forward_metadata(&proxy, request, |response| {
+        let (_, payload) = unary_payload(&response.body)?;
+        let native = AvailableModelsAddition::decode(payload)?;
+        Ok((response, native.models))
+    })
+    .await;
     let models = registry.store().models().await?;
-    let plugin_models = match registry.plugins() {
-        Some(plugins) => plugins.configured_models().await,
-        None => Vec::new(),
-    };
+    let plugin_models = configured_plugin_models(&registry).await;
     tracing::info!(
         model_count = models.len(),
         plugin_model_count = plugin_models.len(),
         "appending BYOK models to Cursor AvailableModels"
     );
-    let upstream = proxy::forward_buffered(&proxy, request).await;
     let mut local = AvailableModelsAddition::default();
     let entries = models
         .iter()
@@ -278,29 +280,20 @@ pub async fn available_models(
                 .iter()
                 .map(|model| (model.model_id.as_str(), available_plugin_model(model))),
         );
-    let native = match &upstream {
-        Ok(response) if response.status.is_success() => {
-            let (_, payload) = unary_payload(&response.body)?;
-            match AvailableModelsAddition::decode(payload) {
-                Ok(catalog) => catalog.models,
-                Err(error) => {
-                    tracing::debug!(%error, "could not read native model picker metadata");
-                    Vec::new()
-                }
-            }
-        }
-        _ => Vec::new(),
-    };
+    let native = upstream
+        .as_ref()
+        .map(|(_, models)| models.as_slice())
+        .unwrap_or_default();
     for (model_id, mut model) in entries {
-        apply_native_picker(&mut model, model_id, &native);
+        apply_native_picker(&mut model, model_id, native);
         local.model_names.push(model.name.clone());
         local.models.push(model);
     }
     let local = local.encode_to_vec();
     match upstream {
-        Ok(upstream) => merge_available_models_response(upstream, local),
-        Err(error) => {
-            tracing::debug!(%error, "Cursor AvailableModels upstream unavailable; using local catalog");
+        Ok((upstream, _)) => merge_available_models_response(upstream, local),
+        Err(_) => {
+            tracing::debug!("Cursor AvailableModels upstream unavailable; using local catalog");
             Ok(local_response(local))
         }
     }

@@ -37,7 +37,7 @@ impl StartupDiagnostics {
 
         tracing_subscriber::registry()
             .with(filter)
-            .with(tracing_subscriber::fmt::layer())
+            .with(tracing_subscriber::fmt::layer().with_ansi(false))
             .with(
                 tracing_subscriber::fmt::layer()
                     .with_ansi(false)

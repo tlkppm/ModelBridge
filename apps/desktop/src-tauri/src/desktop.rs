@@ -4,7 +4,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -35,7 +35,7 @@ const AUTOSTART_ARG: &str = "--autostart";
 struct DesktopRuntime {
     shutdown: CancellationToken,
     server: Mutex<Option<JoinHandle<Result<()>>>>,
-    exiting: AtomicBool,
+    exit_ready: AtomicBool,
     server_addr: std::net::SocketAddr,
 }
 
@@ -255,7 +255,7 @@ pub fn run() -> ExitCode {
             app.manage(DesktopRuntime {
                 shutdown,
                 server: Mutex::new(Some(task)),
-                exiting: AtomicBool::new(false),
+                exit_ready: AtomicBool::new(false),
                 server_addr: address,
             });
             if desktop_settings.silent_start && started_by_autostart {
@@ -281,29 +281,42 @@ pub fn run() -> ExitCode {
         // 转发服务继续在托盘后台运行;code 为 Some 时是显式退出请求。
         RunEvent::ExitRequested { code, api, .. } => match code {
             None => api.prevent_exit(),
-            Some(_) => {
+            Some(code) => {
                 let runtime = app.state::<DesktopRuntime>();
-                if !runtime.exiting.swap(true, Ordering::AcqRel) {
-                    api.prevent_exit();
-                    runtime.shutdown.cancel();
-                    let server = runtime.server.lock().expect("server lock poisoned").take();
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Some(server) = server {
-                            match tokio::time::timeout(Duration::from_secs(12), server).await {
-                                Ok(Ok(Ok(()))) => {}
-                                Ok(Ok(Err(error))) => {
-                                    tracing::error!(%error, "desktop server shutdown failed")
-                                }
-                                Ok(Err(error)) => {
-                                    tracing::error!(%error, "desktop server task failed")
-                                }
-                                Err(_) => tracing::warn!("desktop server shutdown timed out"),
-                            }
-                        }
-                        app.exit(0);
-                    });
+                if runtime.exit_ready.load(Ordering::Acquire) {
+                    return;
                 }
+                api.prevent_exit();
+                let Some(mut server) = runtime.server.lock().expect("server lock poisoned").take()
+                else {
+                    return;
+                };
+                let started = Instant::now();
+                tracing::info!("desktop server shutdown requested");
+                runtime.shutdown.cancel();
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let remaining = Duration::from_secs(12).saturating_sub(started.elapsed());
+                    let result = tokio::time::timeout(remaining, &mut server).await;
+                    let elapsed_ms = started.elapsed().as_millis();
+                    match result {
+                        Ok(Ok(Ok(()))) => tracing::info!(elapsed_ms, "desktop server stopped"),
+                        Ok(Ok(Err(error))) => {
+                            tracing::error!(elapsed_ms, %error, "desktop server shutdown failed")
+                        }
+                        Ok(Err(error)) => {
+                            tracing::error!(elapsed_ms, %error, "desktop server task failed")
+                        }
+                        Err(_) => {
+                            tracing::warn!(elapsed_ms, "desktop server shutdown timed out");
+                            server.abort();
+                        }
+                    }
+                    app.state::<DesktopRuntime>()
+                        .exit_ready
+                        .store(true, Ordering::Release);
+                    app.exit(code);
+                });
             }
         },
         #[cfg(target_os = "macos")]

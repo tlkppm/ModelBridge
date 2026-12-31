@@ -1,8 +1,6 @@
 //! Projects Run events to live Cursor output and checkpoint steps.
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
-use prost::Message;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -274,12 +272,7 @@ impl ConversationOutput {
                         presentation.discard_model_output();
                     }
                     RunEvent::ModelAttemptFailed { attempt, message } => {
-                        tracing::warn!(
-                            run_id = %self.run.run_id(),
-                            attempt,
-                            %message,
-                            "retrying model call from current checkpoint"
-                        );
+                        tracing::debug!(attempt, "retrying model call from current checkpoint");
                         presentation.finish_model_attempt();
                         for call in calls.values_mut() {
                             if call.arguments.is_null() {
@@ -1011,74 +1004,9 @@ pub(crate) fn finish_success(handle: &TransportHandle) {
 }
 
 pub(crate) fn finish_failed(handle: &TransportHandle, error: &Error) -> Result<()> {
-    use crate::cursor::protocol::connect::{
-        encode_end_stream, encode_error_end_stream, ConnectCode, ConnectErrorDetail,
-        ConnectStreamError,
-    };
-    use crate::cursor::protocol::proto::aiserver::v1 as ai;
+    use crate::cursor::protocol::{connect::encode_error_end_stream, errors::stream_error};
 
-    let plain = |code, message| ConnectStreamError {
-        code,
-        message,
-        details: Vec::new(),
-    };
-    let stream_error = match error {
-        Error::Provider(failure) => {
-            let detail = ai::ErrorDetails {
-                error: ai::error_details::Error::ProviderError as i32,
-                details: Some(ai::CustomErrorDetails {
-                    title: "Provider Error".into(),
-                    detail: error.to_string(),
-                    allow_command_links_potentially_unsafe_please_only_use_for_handwritten_trusted_markdown: Some(true),
-                    is_retryable: Some(failure.retryable),
-                    show_request_id: Some(true),
-                    should_show_immediate_error: Some(false),
-                }),
-                is_expected: Some(true),
-            };
-            ConnectStreamError {
-                code: if failure.retryable {
-                    ConnectCode::Unavailable
-                } else {
-                    ConnectCode::InvalidArgument
-                },
-                message: error.to_string(),
-                details: vec![ConnectErrorDetail {
-                    type_name: "aiserver.v1.ErrorDetails".into(),
-                    value: STANDARD_NO_PAD.encode(detail.encode_to_vec()),
-                }],
-            }
-        }
-        Error::Http(_) => {
-            let detail = ai::ErrorDetails {
-                error: ai::error_details::Error::ProviderError as i32,
-                details: Some(ai::CustomErrorDetails {
-                    title: "Provider Error".into(),
-                    detail: error.to_string(),
-                    allow_command_links_potentially_unsafe_please_only_use_for_handwritten_trusted_markdown: Some(true),
-                    is_retryable: Some(true),
-                    show_request_id: Some(true),
-                    should_show_immediate_error: Some(false),
-                }),
-                is_expected: Some(true),
-            };
-            ConnectStreamError {
-                code: ConnectCode::Unavailable,
-                message: error.to_string(),
-                details: vec![ConnectErrorDetail {
-                    type_name: "aiserver.v1.ErrorDetails".into(),
-                    value: STANDARD_NO_PAD.encode(detail.encode_to_vec()),
-                }],
-            }
-        }
-        Error::Protocol(message) => plain(ConnectCode::InvalidArgument, message.clone()),
-        Error::Decode(_) | Error::Json(_) => plain(ConnectCode::InvalidArgument, error.to_string()),
-        Error::RunNotFound(_) => plain(ConnectCode::NotFound, error.to_string()),
-        Error::Cancelled => plain(ConnectCode::Canceled, error.to_string()),
-        _ => plain(ConnectCode::Internal, error.to_string()),
-    };
-    handle
-        .emit_frame(encode_error_end_stream(&stream_error).unwrap_or_else(|_| encode_end_stream()));
+    handle.emit_frame(encode_error_end_stream(&stream_error(error))?);
     handle.close_output();
     Ok(())
 }

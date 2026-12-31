@@ -33,16 +33,11 @@ where
     if response.status().is_success() {
         return Ok(Attempt::Response(response));
     }
-    let status = response.status();
-    let bytes = tokio::select! {
+    let failure = tokio::select! {
         _ = cancellation.cancelled() => return Ok(Attempt::Cancelled),
-        bytes = response.bytes() => bytes,
+        result = crate::ProviderFailure::http_response(label, response) => result,
     }?;
-    Err(Error::Provider(crate::ProviderFailure::http(
-        label,
-        status.as_u16(),
-        &String::from_utf8_lossy(&bytes),
-    )))
+    Err(Error::Provider(failure))
 }
 
 #[cfg(test)]

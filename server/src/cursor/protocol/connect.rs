@@ -11,6 +11,7 @@ pub const END_STREAM_FLAG: u8 = 0x02;
 pub enum ConnectCode {
     Canceled,
     InvalidArgument,
+    FailedPrecondition,
     NotFound,
     Unavailable,
     Internal,
@@ -21,6 +22,7 @@ impl ConnectCode {
         match self {
             Self::Canceled => "canceled",
             Self::InvalidArgument => "invalid_argument",
+            Self::FailedPrecondition => "failed_precondition",
             Self::NotFound => "not_found",
             Self::Unavailable => "unavailable",
             Self::Internal => "internal",

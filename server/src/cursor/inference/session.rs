@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     cursor::{
         protocol::{
-            connect::{self, ConnectCode, ConnectStreamError},
+            connect,
             inference::{
                 run_inference_client_message::Message as ClientPayload,
                 run_inference_server_message::Message as ServerPayload, InferenceRequestedModel,
@@ -202,12 +202,8 @@ impl SessionEmitter {
         self.output.close();
     }
 
-    fn finish_error(&self, code: ConnectCode, message: String) {
-        let error = ConnectStreamError {
-            code,
-            message,
-            details: Vec::new(),
-        };
+    fn finish_error(&self, error: &Error) {
+        let error = crate::cursor::protocol::errors::stream_error(error);
         if let Ok(frame) = connect::encode_error_end_stream(&error) {
             let _ = self.output.emit(frame);
         }
@@ -268,10 +264,9 @@ async fn run_session(
                     %error,
                     "failed to decode RunInferenceClientMessage"
                 );
-                emitter.finish_error(
-                    ConnectCode::InvalidArgument,
-                    format!("invalid RunInferenceClientMessage: {error}"),
-                );
+                emitter.finish_error(&Error::Protocol(format!(
+                    "invalid RunInferenceClientMessage: {error}"
+                )));
                 break;
             }
         };
@@ -295,12 +290,7 @@ async fn run_session(
                         resolved_model = Some(resolved);
                     }
                     Err(error) => {
-                        let code = match &error {
-                            Error::RunNotFound(_) => ConnectCode::NotFound,
-                            Error::Protocol(_) | Error::Config(_) => ConnectCode::InvalidArgument,
-                            _ => ConnectCode::Internal,
-                        };
-                        emitter.finish_error(code, error.to_string());
+                        emitter.finish_error(&error);
                         break;
                     }
                 }
@@ -467,12 +457,9 @@ fn spawn_invocation(
                         let _ = emitter.emit_message(ServerPayload::InvocationEnd(
                             RunInferenceInvocationEnd {
                                 invocation_id: invocation_id.clone(),
-                                error: Some(RunInferenceInvocationError {
-                                    code: 3,
-                                    message: error.to_string(),
-                                    details: Vec::new(),
-                                    refusal: REFUSAL_UNSPECIFIED,
-                                }),
+                                error: Some(crate::cursor::protocol::errors::invocation_error(
+                                    &error, 3,
+                                )),
                                 delta_refused: None,
                             },
                         ));
@@ -483,12 +470,7 @@ fn spawn_invocation(
                 let _ =
                     emitter.emit_message(ServerPayload::InvocationEnd(RunInferenceInvocationEnd {
                         invocation_id: invocation_id.clone(),
-                        error: Some(RunInferenceInvocationError {
-                            code: 5,
-                            message: error.to_string(),
-                            details: Vec::new(),
-                            refusal: REFUSAL_UNSPECIFIED,
-                        }),
+                        error: Some(crate::cursor::protocol::errors::invocation_error(&error, 5)),
                         delta_refused: None,
                     }));
             }

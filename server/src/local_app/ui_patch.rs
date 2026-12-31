@@ -13,6 +13,7 @@ use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use crate::{config::managed_data_dir, Error, Result};
 
@@ -36,11 +37,7 @@ const MOLTEN_INDEX_HTML_REL: &str = "molten/dist/renderer/index.html";
 const MOLTEN_POPOUT_HTML_REL: &str = "molten/dist/renderer/popout-chat-window.html";
 const MOLTEN_ASSETS_REL: &str = "molten/dist/renderer/assets";
 
-static PATCH_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-fn patch_io_lock() -> &'static Mutex<()> {
-    PATCH_IO_LOCK.get_or_init(|| Mutex::new(()))
-}
+static PATCH_IO_LOCK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct PatchManifest {
@@ -254,40 +251,72 @@ fn daemon_regexes() -> &'static DaemonRegexes {
 }
 
 pub fn ensure_applied(backend_addr: SocketAddr) -> Result<Option<UiPatchOutcome>> {
-    let _guard = patch_io_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let Some(app_dir) = detect_cursor_app_dir() else {
-        tracing::debug!("Cursor installation directory not found; skipping UI patch");
-        return Ok(None);
-    };
-    let api_base = format!("http://{backend_addr}/__byok-api__");
-    apply_to_app_dir(&app_dir, &api_base).map(Some)
+    apply_if_active(backend_addr, true, None)
 }
 
 pub fn ensure_applied_if_needed(backend_addr: SocketAddr) -> Result<Option<UiPatchOutcome>> {
-    let _guard = patch_io_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let Some(app_dir) = detect_cursor_app_dir() else {
-        return Ok(None);
-    };
-    let api_base = format!("http://{backend_addr}/__byok-api__");
-    if !needs_reapply(&app_dir, &api_base)? {
+    apply_if_active(backend_addr, false, None)
+}
+
+pub(super) fn apply_if_active(
+    backend_addr: SocketAddr,
+    force: bool,
+    cancel: Option<&CancellationToken>,
+) -> Result<Option<UiPatchOutcome>> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Ok(None);
     }
-    tracing::info!(
-        app_dir = %app_dir.display(),
-        "detected Grok Build update or unpatched surface; re-applying PrismGate UI patch"
-    );
+    let Some(app_dir) = resolve_app_dir(None, || candidate_cursor_app_dirs(false, cancel)) else {
+        tracing::debug!("Cursor installation directory not found; skipping UI patch");
+        return Ok(None);
+    };
+    let mut last_dir = PATCH_IO_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Ok(None);
+    }
+    *last_dir = Some(app_dir.clone());
+    let api_base = format!("http://{backend_addr}/__byok-api__");
+    if !force {
+        if !needs_reapply(&app_dir, &api_base)? {
+            return Ok(None);
+        }
+        tracing::info!(
+            app_dir = %app_dir.display(),
+            "detected Grok Build update or unpatched surface; re-applying PrismGate UI patch"
+        );
+    }
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Ok(None);
+    }
     apply_to_app_dir(&app_dir, &api_base).map(Some)
 }
 
 pub fn restore_if_patched() -> Result<bool> {
-    let _guard = patch_io_lock()
+    restore(false)
+}
+
+pub(super) fn restore(shutdown: bool) -> Result<bool> {
+    let started = std::time::Instant::now();
+    let last_dir = PATCH_IO_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    let Some(app_dir) = detect_cursor_app_dir() else {
+    let lock_ms = started.elapsed().as_millis();
+    if !backup_dir()?.try_exists()? {
+        return Ok(false);
+    }
+    let app_dir = resolve_app_dir(last_dir.as_deref(), || {
+        candidate_cursor_app_dirs(shutdown, None)
+    });
+    tracing::info!(
+        lock_ms,
+        cached = app_dir.is_some() && app_dir.as_ref() == last_dir.as_ref(),
+        found = app_dir.is_some(),
+        elapsed_ms = started.elapsed().as_millis(),
+        "UI patch restore lookup finished"
+    );
+    let Some(app_dir) = app_dir else {
         return Ok(false);
     };
     restore_app_dir(&app_dir)
@@ -2108,14 +2137,57 @@ globalThis.__prismGateAboutCopyBlock=data.copy_block||"";
         .replace("__API_BASE__", &api_base_json)
 }
 
+fn resolve_app_dir(cached: Option<&Path>, probe: impl FnOnce() -> Vec<PathBuf>) -> Option<PathBuf> {
+    let valid = |dir: &Path| {
+        dir.join(WORKBENCH_REL_PATH).is_file() && dir.join(PRODUCT_JSON_NAME).is_file()
+    };
+    cached
+        .filter(|dir| valid(dir))
+        .map(Path::to_path_buf)
+        .or_else(|| probe().into_iter().find(|dir| valid(dir)))
+}
+
 pub fn detect_cursor_app_dir() -> Option<PathBuf> {
-    candidate_cursor_app_dirs().into_iter().find(|candidate| {
-        candidate.join(WORKBENCH_REL_PATH).is_file() && candidate.join(PRODUCT_JSON_NAME).is_file()
+    resolve_app_dir(None, || candidate_cursor_app_dirs(false, None))
+}
+
+#[cfg(target_os = "windows")]
+fn probe_output(
+    mut command: std::process::Command,
+    shutdown: bool,
+    cancel: Option<&CancellationToken>,
+) -> Option<std::process::Output> {
+    if !shutdown && cancel.is_none() {
+        return command.output().ok();
+    }
+    let probe = command.get_program().to_string_lossy().into_owned();
+    let mut command = tokio::process::Command::from(command);
+    tokio::runtime::Handle::current().block_on(async {
+        let output = async { command.kill_on_drop(true).output().await };
+        let result = if let Some(cancel) = cancel {
+            cancel.run_until_cancelled(output).await?
+        } else {
+            let limit = std::time::Duration::from_millis(750);
+            match tokio::time::timeout(limit, output).await {
+                Ok(result) => result,
+                Err(_) => {
+                    tracing::warn!(
+                        probe,
+                        limit_ms = limit.as_millis(),
+                        "UI restore probe timed out"
+                    );
+                    return None;
+                }
+            }
+        };
+        result
+            .map_err(|error| tracing::warn!(probe, kind = ?error.kind(), "UI patch probe failed"))
+            .ok()
     })
 }
 
 #[cfg(target_os = "windows")]
-fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
+fn candidate_cursor_app_dirs(shutdown: bool, cancel: Option<&CancellationToken>) -> Vec<PathBuf> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -2123,15 +2195,13 @@ fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
 
     let mut ps = std::process::Command::new("powershell");
     ps.creation_flags(CREATE_NO_WINDOW);
-    if let Ok(output) = ps
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "(Get-CimInstance Win32_Process -Filter \"Name='Cursor.exe'\" | Select-Object -First 1 -ExpandProperty ExecutablePath)",
-        ])
-        .output()
-    {
+    ps.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "(Get-CimInstance Win32_Process -Filter \"Name='Cursor.exe'\" | Select-Object -First 1 -ExpandProperty ExecutablePath)",
+    ]);
+    if let Some(output) = probe_output(ps, shutdown, cancel) {
         if output.status.success() {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if !text.is_empty() {
@@ -2144,7 +2214,8 @@ fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
 
     let mut where_cmd = std::process::Command::new("where");
     where_cmd.creation_flags(CREATE_NO_WINDOW);
-    if let Ok(output) = where_cmd.arg("cursor").output() {
+    where_cmd.arg("cursor");
+    if let Some(output) = probe_output(where_cmd, shutdown, cancel) {
         if output.status.success() {
             for line in String::from_utf8_lossy(&output.stdout).lines() {
                 let p = PathBuf::from(line.trim());
@@ -2171,7 +2242,7 @@ fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
+fn candidate_cursor_app_dirs(_shutdown: bool, _cancel: Option<&CancellationToken>) -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from(
         "/Applications/Cursor.app/Contents/Resources/app",
     )];
@@ -2182,7 +2253,7 @@ fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
 }
 
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
+fn candidate_cursor_app_dirs(_shutdown: bool, _cancel: Option<&CancellationToken>) -> Vec<PathBuf> {
     let mut dirs = vec![
         PathBuf::from("/usr/share/cursor/resources/app"),
         PathBuf::from("/opt/cursor/resources/app"),
@@ -2196,6 +2267,37 @@ fn candidate_cursor_app_dirs() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_reuses_only_a_valid_app_dir_before_probing() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("app");
+        let workbench = app.join(WORKBENCH_REL_PATH);
+        fs::create_dir_all(workbench.parent().unwrap()).unwrap();
+        fs::write(&workbench, "workbench").unwrap();
+        fs::write(app.join(PRODUCT_JSON_NAME), "{}").unwrap();
+        let found = resolve_app_dir(Some(&app), || panic!("unexpected external probe"));
+        assert_eq!(found.as_ref(), Some(&app));
+        let stale = root.path().join("previous");
+        let found = resolve_app_dir(Some(&stale), || vec![stale.clone(), app.clone()]);
+        assert_eq!(found.as_ref(), Some(&app));
+    }
+
+    #[test]
+    fn cancelled_watcher_skips_patch_and_discovery() {
+        let shutdown = CancellationToken::new();
+        let watcher = shutdown.child_token();
+        shutdown.cancel();
+        let backend = SocketAddr::from(([127, 0, 0, 1], 1));
+        assert_eq!(
+            apply_if_active(backend, false, Some(&watcher)).unwrap(),
+            None
+        );
+        assert_eq!(
+            apply_if_active(backend, true, Some(&shutdown)).unwrap(),
+            None
+        );
+    }
 
     fn sample_workbench(names: [&str; 8]) -> String {
         let [split_lhs, frag, jsx, bar, footer_fn, about_item, about_date_fn, cmd_title] = names;

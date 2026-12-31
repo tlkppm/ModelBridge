@@ -8,7 +8,11 @@ mod proxy;
 mod settings;
 pub mod ui_patch;
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -108,12 +112,14 @@ struct Inner {
     ca_initialization: Mutex<()>,
     backend_addr: RwLock<Option<SocketAddr>>,
     tab_mode: Arc<RwLock<TabMode>>,
+    shutdown: CancellationToken,
     proxy: Mutex<ProxyRuntime>,
     ui_patch_watch: Mutex<Option<(SocketAddr, CancellationToken)>>,
 }
 
 impl CursorHarness {
     pub fn new(store: Store, clients: NetworkClients) -> Result<Self> {
+        let shutdown = CancellationToken::new();
         Ok(Self {
             inner: Arc::new(Inner {
                 store,
@@ -122,13 +128,21 @@ impl CursorHarness {
                 ca_initialization: Mutex::new(()),
                 backend_addr: RwLock::new(None),
                 tab_mode: Arc::new(RwLock::new(TabMode::default())),
-                proxy: Mutex::new(ProxyRuntime::default()),
+                proxy: Mutex::new(ProxyRuntime::new(shutdown.clone())),
+                shutdown,
                 ui_patch_watch: Mutex::new(None),
             }),
         })
     }
 
+    pub(crate) fn begin_shutdown(&self) {
+        self.inner.shutdown.cancel();
+    }
+
     pub async fn sync_on_startup(&self) {
+        if self.inner.shutdown.is_cancelled() {
+            return;
+        }
         let Ok(enabled) = self.inner.store.cursor_takeover_enabled().await else {
             return;
         };
@@ -172,14 +186,13 @@ impl CursorHarness {
         {
             self.enable(false).await?;
         }
-        let proxy = self.inner.proxy.lock().await;
-        let proxy_url = proxy.url();
+        let proxy_url = self.inner.proxy.lock().await.url();
         let settings_applied = proxy_url
             .as_deref()
             .map(settings::settings_match)
             .transpose()?
             .unwrap_or(false);
-        let integration = match (proxy.running(), settings_applied) {
+        let integration = match (proxy_url.is_some(), settings_applied) {
             (false, false) => IntegrationState::Disabled,
             (true, true) => IntegrationState::Enabled,
             _ => IntegrationState::Degraded,
@@ -223,6 +236,14 @@ impl CursorHarness {
     }
 
     async fn enable(&self, explicit_takeover: bool) -> Result<()> {
+        self.inner
+            .shutdown
+            .run_until_cancelled(self.enable_inner(explicit_takeover))
+            .await
+            .unwrap_or(Err(Error::Cancelled))
+    }
+
+    async fn enable_inner(&self, explicit_takeover: bool) -> Result<()> {
         if !matches!(self.inner.ca.state()?, CaState::Ready) {
             return Err(Error::Config(
                 "initialize and trust the CA before enabling Cursor".into(),
@@ -234,6 +255,9 @@ impl CursorHarness {
             .read()
             .ok_or_else(|| Error::Config("desktop management server is not ready".into()))?;
         let mut proxy = self.inner.proxy.lock().await;
+        if self.inner.shutdown.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let settings_applied = proxy
             .url()
             .as_deref()
@@ -247,11 +271,9 @@ impl CursorHarness {
                 tracing::warn!(%error, "could not terminate Cursor before applying proxy settings");
             }
         }
-        if proxy.running() {
-            if let Some(url) = proxy.url() {
-                apply_cursor_configuration(&url, backend_addr, false).await?;
-            }
-            drop(proxy);
+        if let Some(url) = proxy.url() {
+            apply_cursor_configuration(&url, backend_addr, false, self.inner.shutdown.clone())
+                .await?;
             self.start_ui_patch_watcher(backend_addr).await;
             return Ok(());
         }
@@ -271,32 +293,32 @@ impl CursorHarness {
             proxy.stop().await;
             return Err(error);
         }
-        if let Err(error) = apply_cursor_configuration(&url, backend_addr, true).await {
+        if let Err(error) =
+            apply_cursor_configuration(&url, backend_addr, true, self.inner.shutdown.clone()).await
+        {
             proxy.stop().await;
             return Err(error);
         }
-        drop(proxy);
         self.start_ui_patch_watcher(backend_addr).await;
         Ok(())
     }
 
     pub async fn disable(&self) -> Result<()> {
+        let started = Instant::now();
+        let mut proxy = self.inner.proxy.lock().await;
         self.stop_ui_patch_watcher().await;
-        settings::clear_proxy_settings()?;
-        let restore_task = async {
-            if let Err(error) = tokio::task::spawn_blocking(ui_patch::restore_if_patched)
-                .await
-                .map_err(|error| Error::Store(format!("UI patch restore task failed: {error}")))
-                .and_then(|res| res)
-            {
-                tracing::warn!(%error, "could not restore Grok Build UI patch");
-            }
-        };
-        let proxy_stop = async {
-            self.inner.proxy.lock().await.stop().await;
-        };
-        tokio::join!(restore_task, proxy_stop);
-        Ok(())
+        let shutdown = self.inner.shutdown.is_cancelled();
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "Cursor harness ready for cleanup"
+        );
+        let clear = cleanup_step("settings", shutdown, settings::clear_proxy_settings);
+        let restore = cleanup_step("ui_restore", shutdown, move || ui_patch::restore(shutdown));
+        let (settings, restored, ()) = tokio::join!(clear, restore, proxy.stop());
+        if let Err(error) = restored {
+            tracing::warn!(%error, "could not restore Grok Build UI patch");
+        }
+        settings
     }
 
     async fn start_ui_patch_watcher(&self, backend_addr: SocketAddr) {
@@ -307,7 +329,10 @@ impl CursorHarness {
             }
             token.cancel();
         }
-        let token = CancellationToken::new();
+        let token = self.inner.shutdown.child_token();
+        if token.is_cancelled() {
+            return;
+        }
         *guard = Some((backend_addr, token.clone()));
         drop(guard);
 
@@ -317,9 +342,11 @@ impl CursorHarness {
             interval.tick().await;
             loop {
                 tokio::select! {
+                    biased;
                     () = token.cancelled() => break,
                     _ = interval.tick() => {
-                        match tokio::task::spawn_blocking(move || ui_patch::ensure_applied_if_needed(backend_addr)).await {
+                        let check = token.clone();
+                        match tokio::task::spawn_blocking(move || ui_patch::apply_if_active(backend_addr, false, Some(&check))).await {
                             Ok(Ok(Some(outcome))) => {
                                 tracing::info!(
                                     app_dir = %outcome.app_dir.display(),
@@ -348,19 +375,48 @@ impl CursorHarness {
     }
 }
 
+async fn cleanup_step<T: Send + 'static>(
+    phase: &'static str,
+    shutdown: bool,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let started = Instant::now();
+    let task = tokio::task::spawn_blocking(work);
+    let result = if shutdown {
+        tokio::time::timeout(Duration::from_secs(8), task)
+            .await
+            .map_err(|_| Error::Store(format!("{phase} timed out after 8s")))
+    } else {
+        Ok(task.await)
+    }
+    .and_then(|result| {
+        result.map_err(|error| Error::Store(format!("{phase} task failed: {error}")))
+    })
+    .and_then(|result| result);
+    tracing::info!(
+        phase,
+        elapsed_ms = started.elapsed().as_millis(),
+        success = result.is_ok(),
+        "Cursor harness cleanup step finished"
+    );
+    result
+}
+
 async fn apply_cursor_configuration(
     proxy_url: &str,
     backend_addr: SocketAddr,
     force_ui_patch: bool,
+    shutdown: CancellationToken,
 ) -> Result<()> {
     account::inject_if_missing().await?;
+    if shutdown.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
     settings::write_proxy_settings(proxy_url)?;
+    let cancel = shutdown.child_token();
+    let _cancel_on_drop = cancel.clone().drop_guard();
     let patch_result = tokio::task::spawn_blocking(move || {
-        if force_ui_patch {
-            ui_patch::ensure_applied(backend_addr)
-        } else {
-            ui_patch::ensure_applied_if_needed(backend_addr)
-        }
+        ui_patch::apply_if_active(backend_addr, force_ui_patch, Some(&cancel))
     })
     .await
     .map_err(|error| Error::Store(format!("UI patch task failed: {error}")))

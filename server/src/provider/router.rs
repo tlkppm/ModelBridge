@@ -134,7 +134,22 @@ impl Provider for ProviderRouter {
                     let recorder = start_recorder(&store, &invocation, &model.model_hash, &model.display_name, provider_type, &config.request_url, &model.model_id).await?;
                     let guard = recorder.cancel_on_drop();
                     let provider = build_observed(&config, recorder.clone(), client)?;
-                    let stream = provider.stream(routed, cancellation.clone()).map_ok(move |mut event| {
+                    let stream = provider.stream(routed, cancellation.clone()).map_err(move |mut error| {
+                        if let Error::Provider(failure) = &mut error {
+                            failure.redact_secret(&config.api_key);
+                            for (name, value) in &config.custom_headers {
+                                if let Ok(value) = value.to_str() {
+                                    if value.len() >= 8 || crate::model::is_sensitive_header(name.as_str()) {
+                                        failure.redact_secret(value);
+                                        if let Some((_, credential)) = value.split_once(' ') {
+                                            failure.redact_secret(credential);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        error
+                    }).map_ok(move |mut event| {
                         if let (Some(scope), super::ModelEvent::ProviderReplayState(state)) = (&scope, &mut event) {
                             scope.bind(state);
                         }

@@ -86,7 +86,12 @@ impl RunEngine {
         }
         client.phase.finish();
         let _ = client.events.send(RunEvent::Ended(outcome.clone())).await;
-        tracing::info!(outcome = ?outcome, usage = ?usage, "Run ended");
+        match &outcome {
+            RunOutcome::Failed(failure) => {
+                tracing::warn!(reason = failure.category(), usage = ?usage, "Run failed");
+            }
+            _ => tracing::info!(outcome = ?outcome, usage = ?usage, "Run ended"),
+        }
         outcome
     }
 
@@ -446,7 +451,7 @@ impl RunEngine {
                             retries,
                             max_retries = super::model_retry::MAX_MODEL_RETRIES,
                             delay_ms = MODEL_RETRY_DELAY.as_millis() as u64,
-                            %message,
+                            reason = cycle_failure.failure.category(),
                             checkpoint_id = checkpoint.0,
                             "model attempt failed; retrying from current checkpoint"
                         );
@@ -888,7 +893,10 @@ impl RunEngine {
                 )
             }
             (false, Err(failure)) => {
-                tracing::warn!(error = ?failure.failure, "automatic compaction model failed; using fallback");
+                tracing::warn!(
+                    reason = failure.failure.category(),
+                    "automatic compaction model failed; using fallback"
+                );
                 (
                     super::compaction::fallback_summary(&compactable),
                     failure.usage,

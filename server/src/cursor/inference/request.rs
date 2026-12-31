@@ -1,6 +1,9 @@
 use std::collections::VecDeque;
 
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+    Engine,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
@@ -71,6 +74,10 @@ pub fn build_model_invocation(
     let mut system_sections = Vec::new();
     let mut history = Vec::new();
 
+    let last_turn = stream_request
+        .messages
+        .iter()
+        .rposition(|message| matches!(message.role, ROLE_USER | ROLE_ASSISTANT));
     for (index, message) in stream_request.messages.iter().enumerate() {
         match message.role {
             ROLE_SYSTEM => {
@@ -80,7 +87,7 @@ pub fn build_model_invocation(
                 }
             }
             ROLE_USER => {
-                let parts = extract_user_parts(message);
+                let parts = extract_user_parts(message, last_turn == Some(index))?;
                 if !parts.is_empty() {
                     history.push(ProjectedMessage {
                         message_id: format!("user-{index}"),
@@ -101,12 +108,12 @@ pub fn build_model_invocation(
                     &message.content
                 {
                     for (part_index, part) in tool_content.parts.iter().enumerate() {
-                        history.push(project_tool_result(index, part_index, part));
+                        history.push(project_tool_result(index, part_index, part)?);
                     }
                 }
             }
             _ => {
-                let parts = extract_user_parts(message);
+                let parts = extract_user_parts(message, false)?;
                 if !parts.is_empty() {
                     history.push(ProjectedMessage {
                         message_id: format!("msg-{index}"),
@@ -212,45 +219,55 @@ fn extract_text_only(message: &InferenceCoreMessage) -> String {
     }
 }
 
-fn extract_user_parts(message: &InferenceCoreMessage) -> Vec<ContentPart> {
+fn extract_user_parts(message: &InferenceCoreMessage, current: bool) -> Result<Vec<ContentPart>> {
     match &message.content {
-        Some(inference_core_message::Content::Text(text)) => {
-            if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![ContentPart::Text { text: text.clone() }]
-            }
+        Some(inference_core_message::Content::Text(text)) if !text.is_empty() => {
+            Ok(vec![ContentPart::Text { text: text.clone() }])
         }
-        Some(inference_core_message::Content::Parts(parts)) => convert_content_parts(&parts.parts),
-        _ => Vec::new(),
+        Some(inference_core_message::Content::Parts(parts)) => {
+            convert_content_parts(&parts.parts, current)
+        }
+        _ => Ok(Vec::new()),
     }
 }
 
-fn convert_content_parts(parts: &[InferenceContentPart]) -> Vec<ContentPart> {
+fn convert_content_parts(
+    parts: &[InferenceContentPart],
+    current: bool,
+) -> Result<Vec<ContentPart>> {
+    use inference_content_part::Part;
+
     let mut out = Vec::new();
-    for part in parts {
-        match &part.part {
-            Some(inference_content_part::Part::Text(text)) => {
-                if !text.text.is_empty() {
-                    out.push(ContentPart::Text {
-                        text: text.text.clone(),
-                    });
-                }
+    for (index, part) in parts.iter().enumerate() {
+        let converted = match &part.part {
+            Some(Part::Text(text)) if !text.text.is_empty() => Some(ContentPart::Text {
+                text: text.text.clone(),
+            }),
+            Some(Part::Image(image)) => decode_image_part(image),
+            Some(Part::File(file)) if file.media_type.starts_with("image/") => {
+                decode_file_part(file)
             }
-            Some(inference_content_part::Part::Image(image)) => {
-                if let Some(converted) = decode_image_part(image) {
-                    out.push(converted);
-                }
+            Some(Part::File(file)) => {
+                out.extend(decode_file_part(file));
+                continue;
             }
-            Some(inference_content_part::Part::File(file)) => {
-                if let Some(converted) = decode_file_part(file) {
-                    out.push(converted);
-                }
-            }
-            None => {}
+            _ => continue,
+        };
+        if let Some(part) = converted {
+            out.push(part);
+        } else if current {
+            return Err(Error::Protocol(format!(
+                "Cannot read the attached image in part {}. Please attach it again.",
+                index + 1
+            )));
+        } else {
+            tracing::debug!(index, "RunInference history image could not be decoded");
+            out.push(ContentPart::Text {
+                text: "[Historical image unavailable]".into(),
+            });
         }
     }
-    out
+    Ok(out)
 }
 
 fn decode_image_part(image: &InferenceImagePart) -> Option<ContentPart> {
@@ -317,7 +334,23 @@ pub(crate) fn decode_base64_or_data_url(
             trimmed,
         )
     };
-    let bytes = STANDARD.decode(b64).ok()?;
+    if !mime.starts_with("image/") || mime.len() == "image/".len() {
+        return None;
+    }
+    let compact;
+    let b64 = if b64.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        compact = b64.split_ascii_whitespace().collect::<String>();
+        compact.as_str()
+    } else {
+        b64
+    };
+    let engine = match (b64.contains(['-', '_']), b64.ends_with('=')) {
+        (true, true) => URL_SAFE,
+        (true, false) => URL_SAFE_NO_PAD,
+        (false, true) => STANDARD,
+        (false, false) => STANDARD_NO_PAD,
+    };
+    let bytes = engine.decode(b64).ok()?;
     if bytes.is_empty() {
         return None;
     }
@@ -456,13 +489,13 @@ fn project_tool_result(
     msg_index: usize,
     part_index: usize,
     part: &InferenceToolResultPart,
-) -> ProjectedMessage {
+) -> Result<ProjectedMessage> {
     let content = match part.result.as_ref().map(prost_value_to_json) {
         Some(Value::String(text)) => text,
         Some(Value::Null) | None => String::new(),
         Some(other) => serde_json::to_string(&other).unwrap_or_default(),
     };
-    let mut provider_parts = convert_content_parts(&part.experimental_content);
+    let mut provider_parts = convert_content_parts(&part.experimental_content, false)?;
     if !provider_parts.is_empty() && !content.is_empty() {
         let has_matching_text = provider_parts.iter().any(|existing| match existing {
             ContentPart::Text { text } => text == &content,
@@ -477,7 +510,7 @@ fn project_tool_result(
             );
         }
     }
-    ProjectedMessage {
+    Ok(ProjectedMessage {
         message_id: format!("tool-{msg_index}-{part_index}"),
         role: Role::Tool,
         content: ProjectedContent::ToolResult(ToolResultContent {
@@ -488,5 +521,47 @@ fn project_tool_result(
             image: None,
             provider_parts,
         }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cursor::protocol::inference::InferenceTextPart;
+
+    #[test]
+    fn missing_current_image_is_rejected_and_history_keeps_its_text() {
+        let parts = [
+            InferenceContentPart {
+                part: Some(inference_content_part::Part::Text(InferenceTextPart {
+                    text: "inspect".into(),
+                })),
+            },
+            InferenceContentPart {
+                part: Some(inference_content_part::Part::Image(InferenceImagePart {
+                    data: "%invalid%".into(),
+                    mime_type: None,
+                })),
+            },
+        ];
+        let error = convert_content_parts(&parts, true).unwrap_err();
+        assert!(
+            matches!(error, Error::Protocol(message) if message.contains("attach it again") && !message.contains("invalid%"))
+        );
+        let recovered = convert_content_parts(&parts, false).unwrap();
+        assert!(matches!(&recovered[0], ContentPart::Text { text } if text == "inspect"));
+        assert!(
+            matches!(&recovered[1], ContentPart::Text { text } if text.contains("unavailable"))
+        );
+    }
+
+    #[test]
+    fn accepts_url_safe_and_wrapped_image_encodings() {
+        for input in ["/9g=", "_9g", "data:image/jpeg;base64,/9\ng="] {
+            let (mime, data) = decode_base64_or_data_url(input, "image/jpeg").unwrap();
+            assert_eq!(mime, "image/jpeg");
+            assert_eq!(data, [255, 216]);
+        }
+        assert!(decode_base64_or_data_url("data:text/html;base64,QQ==", "image/png").is_none());
     }
 }

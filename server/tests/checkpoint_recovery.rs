@@ -8,11 +8,13 @@ use std::{collections::HashSet, sync::Arc};
 
 use cursor_server::{
     cursor::{
+        checkpoint::CheckpointBuilder,
         prompting::{PromptAssets, PromptCompiler},
         protocol::{connect, proto::agent::v1 as pb},
+        services::blob_sync::BlobSynchronizer,
         TransportCommand, TransportRegistry,
     },
-    model::ToolRoundId,
+    model::{ContentPart, ConversationId, MessageContent, ProjectedContent, ToolRoundId},
     provider::{FinishReason, ModelEvent},
     store::{BlobEdge, BlobId},
 };
@@ -462,6 +464,160 @@ async fn eligible_pending_checkpoint_resumes_tools_before_the_next_model_call() 
     assert!(
         saw_completed_read,
         "settled Turn must keep the typed result"
+    );
+}
+
+#[tokio::test]
+async fn historical_image_failures_keep_the_remaining_history_and_start_the_model() {
+    use serde_json::json;
+
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "history".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("ok".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let assets =
+        PromptAssets::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompt/cursor"))
+            .unwrap();
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let bytes = b"GIF89a";
+    let image_id = BlobId::digest(bytes);
+    let other_id = store.put_blob(b"GIF89aother", &[]).await.unwrap();
+    let mut content = vec![json!({"type":"text","text":"before"})];
+    content.extend((0..30).map(|_| json!({"type":"image"})));
+    content.extend([
+        json!({"type":"image_ref", "blob_key":other_id.to_base64()}),
+        json!({"type":"image_ref", "blob_key":BlobId::digest(b"missing").to_base64()}),
+        json!({"type":"image_ref", "blob_key":image_id.to_base64(), "attachment_path":"/hidden"}),
+        json!({"type":"image_ref", "blob_key":image_id.to_base64(), "note":"pruned"}),
+        json!({"type":"image_ref", "blob_key":image_id.to_base64(), "size_bytes":99}),
+        json!({"type":"image_ref", "blob_key":BlobId::digest(b"not an image").to_base64()}),
+        json!({"type":"image", "image":{"blobKey":image_id.to_base64()}}),
+        json!({"type":"text","text":"after"}),
+    ]);
+    let roots = [
+        json!({"role":"system", "content":"instructions"}),
+        json!({"role":"user", "content":content}),
+        json!({"role":"assistant", "content":[{"type":"text", "text":"still here"}]}),
+        json!({"role":"user", "content":[
+            {"type":"image_ref", "blob_key":hex::encode(image_id.as_bytes()), "mime_type":"image/gif", "size_bytes":6},
+            {"type":"text", "text":"[An image is attached here.]", "providerOptions":{"cursor":{"imageRef":{"blobKey":image_id.to_base64(), "mimeType":"image/gif", "sizeBytes":"6"}}}},
+            {"type":"image", "blobKey":format!("inline-image/{}", image_id.to_base64())}
+        ]}),
+    ];
+    let mut state = pb::ConversationStateStructure::default();
+    for root in roots {
+        let id = store
+            .put_blob(&serde_json::to_vec(&root).unwrap(), &[])
+            .await
+            .unwrap();
+        state.root_prompt_messages_json.push(id.as_bytes().to_vec());
+    }
+    let mut start = start_request();
+    let Some(pb::agent_client_message::Message::RunRequest(request)) = start.message.as_mut()
+    else {
+        unreachable!()
+    };
+    request.conversation_state = Some(state.clone());
+    for value in [bytes.as_slice(), b"not an image"] {
+        request.pre_fetched_blobs.push(pb::PreFetchedBlob {
+            id: BlobId::digest(value).as_bytes().to_vec(),
+            value: value.to_vec(),
+        });
+    }
+    let handle = registry.get_or_create("first-run").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(start),
+        })
+        .await
+        .unwrap();
+    let mut seqno = 1;
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        if flags & connect::END_STREAM_FLAG != 0 {
+            let end: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            assert!(end.get("error").is_none());
+            break;
+        }
+        let server = pb::AgentServerMessage::decode(payload).unwrap();
+        if let Some(pb::agent_server_message::Message::KvServerMessage(kv)) = server.message {
+            assert!(matches!(
+                kv.message,
+                Some(pb::kv_server_message::Message::SetBlobArgs(_))
+            ));
+            acknowledge(&handle, &mut seqno, kv.id).await;
+        }
+    }
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    let history = &requests[0].history;
+    let ProjectedContent::Parts(parts) = &history[0].content else {
+        panic!("expected user history")
+    };
+    assert_eq!(parts.len(), 39);
+    assert!(matches!(&parts[0], ContentPart::Text { text } if text == "before"));
+    let unavailable = ContentPart::Text {
+        text: "[Historical image unavailable]".into(),
+    };
+    assert!(parts[1..37].iter().all(|part| part == &unavailable));
+    let image = ContentPart::Image {
+        mime_type: "image/gif".into(),
+        data: bytes.to_vec(),
+    };
+    assert_eq!(parts[37], image);
+    assert!(matches!(&parts[38], ContentPart::Text { text } if text == "after"));
+    assert!(
+        matches!(&history[1].content, ProjectedContent::Assistant { text, .. } if text == "still here")
+    );
+    let restored = vec![image; 3];
+    assert_eq!(
+        history[2].content,
+        ProjectedContent::Parts(restored.clone())
+    );
+    assert!(history.len() > 3);
+
+    let sync = BlobSynchronizer::new("repeat-history".into(), store.clone(), handle);
+    let checkpoint = CheckpointBuilder::new(store, sync, None, Some(state.clone()));
+    let previous = checkpoint
+        .hydrate_messages(Some(&state), &[], &ConversationId::new("conversation"))
+        .await
+        .unwrap();
+    assert_eq!(
+        previous[1].content,
+        MessageContent::Parts {
+            parts: parts.clone()
+        }
+    );
+    assert_eq!(
+        previous[3].content,
+        MessageContent::Parts { parts: restored }
+    );
+    let other = checkpoint
+        .hydrate_messages(Some(&state), &[], &ConversationId::new("other"))
+        .await
+        .unwrap();
+    assert_eq!(
+        other[3].content,
+        MessageContent::Parts {
+            parts: vec![unavailable; 3]
+        }
     );
 }
 

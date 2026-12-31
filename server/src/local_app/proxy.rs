@@ -5,7 +5,7 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -25,9 +25,9 @@ use parking_lot::{Mutex, RwLock};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::oneshot,
     task::JoinHandle,
 };
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     api::cursor::proxy::UPSTREAM_URL_HEADER,
@@ -46,11 +46,19 @@ const MAX_CONNECT_RESPONSE_BYTES: usize = 16 * 1024;
 pub struct ProxyRuntime {
     url: Option<String>,
     port: Option<u16>,
-    stop: Option<oneshot::Sender<()>>,
+    shutdown: CancellationToken,
+    stop: Option<DropGuard>,
     task: Option<JoinHandle<()>>,
 }
 
 impl ProxyRuntime {
+    pub fn new(shutdown: CancellationToken) -> Self {
+        Self {
+            shutdown,
+            ..Self::default()
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.task.as_ref().is_some_and(|task| !task.is_finished())
     }
@@ -98,7 +106,10 @@ impl ProxyRuntime {
         }
         let listener = bind_proxy_listener(requested_port).await?;
         let address = listener.local_addr()?;
-        let (stop, done) = oneshot::channel();
+        let stop = self.shutdown.child_token();
+        if stop.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let authority = Http1Authority(RcgenAuthority::new(
             ca.issuer,
             1_000,
@@ -114,13 +125,12 @@ impl ProxyRuntime {
                 tab_mode,
                 clients,
                 system_proxy,
+                stop: stop.clone(),
             })
-            .with_graceful_shutdown(async move {
-                let _ = done.await;
-            })
+            .with_graceful_shutdown(stop.clone().cancelled_owned())
             .build()
             .map_err(|error| Error::Store(format!("build Cursor proxy: {error}")))?;
-        self.stop = Some(stop);
+        self.stop = Some(stop.drop_guard());
         self.url = Some(format!("http://{address}"));
         self.port = Some(address.port());
         self.task = Some(tokio::spawn(async move {
@@ -132,20 +142,35 @@ impl ProxyRuntime {
     }
 
     pub async fn stop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(mut task) = self.task.take() {
-            if tokio::time::timeout(std::time::Duration::from_secs(2), &mut task)
-                .await
-                .is_err()
-            {
-                task.abort();
-                let _ = task.await;
-            }
-        }
+        let started = Instant::now();
+        self.stop = None;
         self.url = None;
         self.port = None;
+        if let Some(task) = self.task.as_mut() {
+            match tokio::time::timeout(Duration::from_secs(2), &mut *task).await {
+                Ok(Ok(())) => tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "Cursor proxy stopped"
+                ),
+                Ok(Err(error)) => {
+                    tracing::warn!(elapsed_ms = started.elapsed().as_millis(), %error, "Cursor proxy task failed")
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "Cursor proxy stop timed out; aborting task"
+                    );
+                    task.abort();
+                    if tokio::time::timeout(Duration::from_millis(250), task)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!("Cursor proxy task did not finish after abort");
+                    }
+                }
+            }
+            self.task = None;
+        }
     }
 }
 
@@ -213,6 +238,7 @@ struct CursorRelay {
     tab_mode: Arc<RwLock<TabMode>>,
     clients: NetworkClients,
     system_proxy: SystemProxySource,
+    stop: CancellationToken,
 }
 
 impl CursorRelay {
@@ -235,7 +261,12 @@ impl CursorRelay {
         let settings = match self.clients.proxy_settings().await {
             Ok(settings) => settings,
             Err(error) => {
-                tracing::warn!(%authority, %error, "failed to load outbound proxy settings for CONNECT");
+                tracing::warn!(
+                    host = target_host,
+                    target_port,
+                    kind = proxy_error_kind(&error),
+                    "failed to load outbound proxy settings for CONNECT"
+                );
                 return status_response(StatusCode::BAD_GATEWAY).into();
             }
         };
@@ -249,7 +280,12 @@ impl CursorRelay {
         ) {
             Ok(upstream) => upstream,
             Err(error) => {
-                tracing::warn!(%authority, %error, "failed to resolve upstream proxy for CONNECT");
+                tracing::warn!(
+                    host = target_host,
+                    target_port,
+                    kind = error,
+                    "failed to resolve upstream proxy for CONNECT"
+                );
                 return status_response(StatusCode::BAD_GATEWAY).into();
             }
         };
@@ -263,35 +299,41 @@ impl CursorRelay {
         {
             Ok(stream) => stream,
             Err(error) => {
-                tracing::warn!(%authority, %error, "failed to establish passthrough CONNECT tunnel");
+                tracing::warn!(host = target_host, target_port, kind = ?error.kind(), os_error = error.raw_os_error(), "failed to establish passthrough CONNECT tunnel");
                 return status_response(StatusCode::BAD_GATEWAY).into();
             }
         };
 
         let on_upgrade = hudsucker::hyper::upgrade::on(&mut request);
-        tokio::spawn(async move {
-            match on_upgrade.await {
-                Ok(upgraded) => {
-                    let mut upgraded = TokioIo::new(upgraded);
-                    if !leftover.is_empty() {
-                        if let Err(error) = upgraded.write_all(&leftover).await {
-                            tracing::debug!(%authority, %error, "failed to write initial CONNECT bytes");
-                            return;
-                        }
-                    }
-                    if let Err(error) =
-                        tokio::io::copy_bidirectional(&mut upgraded, &mut server).await
-                    {
-                        if !is_expected_tunnel_close(&error) {
-                            tracing::debug!(%authority, %error, "passthrough CONNECT tunnel closed with error");
-                        }
-                    }
-                }
+        let stop = self.stop.clone();
+        let tunnel = async move {
+            let upgraded = match on_upgrade.await {
+                Ok(upgraded) => upgraded,
                 Err(error) => {
-                    tracing::debug!(%authority, %error, "passthrough CONNECT upgrade failed");
+                    tracing::debug!(
+                        host = target_host,
+                        target_port,
+                        cancelled = error.is_canceled(),
+                        closed = error.is_closed(),
+                        "passthrough CONNECT upgrade failed"
+                    );
+                    return;
+                }
+            };
+            let mut upgraded = TokioIo::new(upgraded);
+            if !leftover.is_empty() {
+                if let Err(error) = upgraded.write_all(&leftover).await {
+                    tracing::debug!(host = target_host, target_port, kind = ?error.kind(), "failed to write initial CONNECT bytes");
+                    return;
                 }
             }
-        });
+            if let Err(error) = tokio::io::copy_bidirectional(&mut upgraded, &mut server).await {
+                if !is_expected_tunnel_close(&error) {
+                    tracing::debug!(host = target_host, target_port, kind = ?error.kind(), "passthrough CONNECT tunnel closed with error");
+                }
+            }
+        };
+        tokio::spawn(async move { stop.run_until_cancelled(tunnel).await });
 
         Response::new(Body::empty()).into()
     }
@@ -302,7 +344,11 @@ impl CursorRelay {
         let client = match self.clients.passthrough_client().await {
             Ok(client) => client,
             Err(error) => {
-                tracing::warn!(host, %error, "failed to build passthrough HTTP client");
+                tracing::warn!(
+                    host,
+                    kind = proxy_error_kind(&error),
+                    "failed to build passthrough HTTP client"
+                );
                 return status_response(StatusCode::BAD_GATEWAY);
             }
         };
@@ -324,10 +370,10 @@ impl CursorRelay {
                 tracing::warn!(
                     method = %parts.method,
                     host,
-                    path = parts.uri.path(),
+                    kind = http_error_kind(&error),
                     connect = error.is_connect(),
                     timeout = error.is_timeout(),
-                    error = %error.without_url(),
+                    status = error.status().map(|status| status.as_u16()),
                     "passthrough upstream request failed"
                 );
                 return status_response(StatusCode::BAD_GATEWAY);
@@ -403,7 +449,7 @@ impl CursorRelay {
                     .starts_with("/aiserver.v1.InferenceService/")
                 || original.path().starts_with("/aiserver.v1.BidiService/"))
         {
-            tracing::info!(
+            tracing::debug!(
                 method = %request.method(),
                 path = original.path(),
                 http_version = ?request.version(),
@@ -451,7 +497,10 @@ impl HttpHandler for CursorRelay {
         _ctx: &HttpContext,
         request: Request<Body>,
     ) -> RequestOrResponse {
-        self.process_request(request).await
+        self.stop
+            .run_until_cancelled(self.process_request(request))
+            .await
+            .unwrap_or_else(|| status_response(StatusCode::SERVICE_UNAVAILABLE).into())
     }
 
     async fn should_intercept_connect(
@@ -554,29 +603,58 @@ fn remove_hop_by_hop_headers(headers: &mut HeaderMap) {
     }
 }
 
+fn proxy_error_kind(error: &Error) -> &'static str {
+    match error {
+        Error::Http(error) => http_error_kind(error),
+        Error::Config(_) => "config",
+        Error::Database(_) | Error::Store(_) => "store",
+        Error::Io(_) => "io",
+        _ => "other",
+    }
+}
+
+fn http_error_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_builder() {
+        "builder"
+    } else if error.is_body() {
+        "body"
+    } else if error.is_decode() {
+        "decode"
+    } else if error.is_redirect() {
+        "redirect"
+    } else if error.is_status() {
+        "status"
+    } else {
+        "request"
+    }
+}
+
 fn resolve_upstream_proxy(
     settings: &ProxySettingsSecret,
     system_proxy: &SystemProxySource,
     target_uri: &Uri,
     local_proxy_port: u16,
     backend_port: u16,
-) -> std::result::Result<UpstreamProxy, String> {
+) -> std::result::Result<UpstreamProxy, &'static str> {
     if target_uri.host().is_some_and(is_loopback_host) {
         return Ok(UpstreamProxy::Direct);
     }
     if settings.mode.is_custom() {
-        let parsed = url::Url::parse(&settings.address)
-            .map_err(|error| format!("invalid custom proxy address: {error}"))?;
+        let parsed = url::Url::parse(&settings.address).map_err(|_| "invalid_proxy_address")?;
         let host = parsed
             .host_str()
             .map(strip_ipv6_brackets)
             .filter(|host| !host.is_empty())
-            .ok_or_else(|| "custom proxy address is missing a host".to_owned())?
+            .ok_or("missing_proxy_host")?
             .to_owned();
         let port = parsed
             .port_or_known_default()
             .or_else(|| default_proxy_port(parsed.scheme()))
-            .ok_or_else(|| format!("unsupported custom proxy scheme: {}", parsed.scheme()))?;
+            .ok_or("unsupported_proxy_scheme")?;
         if is_self_proxy_host_port(&host, port, local_proxy_port, backend_port) {
             tracing::warn!(
                 host,
@@ -606,9 +684,7 @@ fn resolve_upstream_proxy(
                 port,
                 auth: credentials,
             }),
-            scheme => Err(format!(
-                "unsupported upstream proxy scheme for CONNECT tunnel: {scheme}"
-            )),
+            _ => Err("unsupported_proxy_scheme"),
         };
     }
 
@@ -643,9 +719,7 @@ fn resolve_upstream_proxy(
                 .raw_auth()
                 .map(|(user, pass)| (user.to_owned(), pass.to_owned())),
         }),
-        scheme => Err(format!(
-            "unsupported system proxy scheme for CONNECT tunnel: {scheme}"
-        )),
+        _ => Err("unsupported_system_proxy_scheme"),
     }
 }
 
@@ -741,17 +815,7 @@ async fn connect_via_http_proxy(
         .and_then(|text| text.lines().next())
         .unwrap_or_default()
         .trim_end_matches('\r');
-    let status_code = parse_http_status_code(status_line).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid upstream HTTP proxy status line: {status_line}"),
-        )
-    })?;
-    if !(200..300).contains(&status_code) {
-        return Err(io::Error::other(format!(
-            "upstream HTTP proxy rejected CONNECT with status {status_code} ({status_line})"
-        )));
-    }
+    check_connect_status(status_line)?;
     let leftover = buffer.split_off(header_end);
     Ok((stream, leftover))
 }
@@ -895,13 +959,28 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
         .map(|index| index + 4)
 }
 
-fn parse_http_status_code(status_line: &str) -> Option<u16> {
+fn check_connect_status(status_line: &str) -> io::Result<()> {
     let mut parts = status_line.split_ascii_whitespace();
-    let version = parts.next()?;
-    if !version.starts_with("HTTP/") {
-        return None;
-    }
-    parts.next()?.parse::<u16>().ok()
+    let status = parts
+        .next()
+        .filter(|version| version.starts_with("HTTP/"))
+        .and_then(|_| parts.next()?.parse::<u16>().ok());
+    let Some(status) = status else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid upstream HTTP proxy status line",
+        ));
+    };
+    let kind = match status {
+        200..=299 => return Ok(()),
+        401 | 403 | 407 => io::ErrorKind::PermissionDenied,
+        408 | 504 => io::ErrorKind::TimedOut,
+        _ => io::ErrorKind::ConnectionRefused,
+    };
+    Err(io::Error::new(
+        kind,
+        format!("upstream HTTP proxy rejected CONNECT with status {status}"),
+    ))
 }
 
 fn default_proxy_port(scheme: &str) -> Option<u16> {
@@ -1241,6 +1320,62 @@ mod tests {
             let _ = socket.shutdown().await;
         });
         (addr, task)
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_listener_without_waiting_for_runtime_access() {
+        let shutdown = CancellationToken::new();
+        let mut runtime = ProxyRuntime::new(shutdown.clone());
+        let store = crate::store::Store::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        runtime
+            .start_inner(
+                SocketAddr::from(([127, 0, 0, 1], 1)),
+                test_ca(),
+                0,
+                Arc::new(RwLock::new(TabMode::Direct)),
+                NetworkClients::new(store),
+                SystemProxySource::Fixed(Arc::new(Matcher::builder().build())),
+            )
+            .await
+            .unwrap();
+        let port = runtime.port().unwrap();
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(2), runtime.task.take().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+    }
+
+    #[test]
+    fn connect_errors_classify_without_echoing_upstream_text() {
+        assert!(check_connect_status("HTTP/1.1 200 OK").is_ok());
+        for (line, expected) in [
+            (
+                "HTTP/1.1 407 untrusted?details",
+                io::ErrorKind::PermissionDenied,
+            ),
+            ("HTTP/1.1 504 untrusted?details", io::ErrorKind::TimedOut),
+            ("untrusted?details", io::ErrorKind::InvalidData),
+        ] {
+            let error = check_connect_status(line).unwrap_err();
+            assert_eq!(error.kind(), expected);
+            assert!(!error.to_string().contains("untrusted"));
+        }
+        let settings = ProxySettingsSecret {
+            mode: crate::store::ProxyMode::Custom,
+            address: "untrusted://proxy.test:9876/?details".into(),
+            ..Default::default()
+        };
+        let target = "https://example.test/".parse().unwrap();
+        let system = SystemProxySource::Fixed(Arc::new(Matcher::builder().build()));
+        assert_eq!(
+            resolve_upstream_proxy(&settings, &system, &target, 1, 2),
+            Err("unsupported_proxy_scheme")
+        );
     }
 
     #[test]
@@ -1634,6 +1769,7 @@ mod tests {
             tab_mode: Arc::new(RwLock::new(TabMode::Direct)),
             clients: NetworkClients::new(store),
             system_proxy: SystemProxySource::Fixed(Arc::new(Matcher::builder().build())),
+            stop: CancellationToken::new(),
         };
         let request = Request::builder()
             .method(Method::POST)

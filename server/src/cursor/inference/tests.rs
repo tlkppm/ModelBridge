@@ -804,6 +804,63 @@ async fn end_to_end_session_streams_rich_turn_replays_state_and_handles_subagent
 }
 
 #[tokio::test]
+async fn upstream_failures_end_the_invocation_once_with_native_display_details() {
+    use crate::cursor::protocol::inference::run_inference_server_message::Message as Payload;
+
+    for partial in [true, false] {
+        let mut events = Vec::new();
+        if partial {
+            events.push(Ok(ModelEvent::TextDelta("partial".into())));
+        }
+        events.push(Err(crate::Error::Provider(crate::ProviderFailure::http(
+            "test provider",
+            429,
+            r#"{"error":{"message":"rate limit hit","code":"rate_limit"},"private":"omitted"}"#,
+        ))));
+        let mut sent = Vec::new();
+        super::response::stream_provider_invocation(
+            "current".into(),
+            "local".into(),
+            4096,
+            Box::pin(stream::iter(events)),
+            Arc::new(ReplayStateCache::default()),
+            |event| {
+                sent.push(event);
+                true
+            },
+            CancellationToken::new(),
+        )
+        .await;
+        let Some(Payload::InvocationEnd(end)) = sent.pop() else {
+            panic!("missing terminal error")
+        };
+        assert_eq!(end.invocation_id, "current");
+        assert!(end.delta_refused.is_none());
+        let error = end.error.unwrap();
+        assert_eq!(error.code, 9);
+        assert_eq!(error.details.len(), 1);
+        let detail = ai::ErrorDetails::decode(error.details[0].value.as_slice())
+            .unwrap()
+            .details
+            .unwrap();
+        assert!(detail.detail.contains("rate limit hit"));
+        assert!(detail.detail.contains("429"));
+        assert!(!detail.detail.contains("omitted"));
+        assert_eq!(detail.should_show_immediate_error, Some(true));
+        for item in sent {
+            let Payload::InvocationResponse(part) = item else {
+                panic!("duplicate terminal frame")
+            };
+            assert!(matches!(
+                part.response.and_then(|message| message.response),
+                Some(inference_stream_response::Response::InvocationId(_))
+                    | Some(inference_stream_response::Response::TextPart(_))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn cancel_invocation_aborts_in_flight_provider_stream() {
     let (_dir, store) = test_store().await;
     let model = store

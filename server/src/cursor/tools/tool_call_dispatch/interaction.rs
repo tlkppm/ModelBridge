@@ -235,11 +235,7 @@ async fn start_generate_image(
 }
 
 fn image_tool_error_message(error: Error) -> String {
-    match error {
-        Error::Protocol(message) | Error::Config(message) => message,
-        Error::Provider(failure) => failure.message,
-        other => other.to_string(),
-    }
+    crate::cursor::protocol::errors::user_message(&error)
 }
 
 fn parse_reference_image_paths(call: &ToolCall) -> std::result::Result<Vec<String>, String> {

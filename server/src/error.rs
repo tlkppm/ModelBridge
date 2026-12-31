@@ -5,6 +5,10 @@ use axum::{
     Json,
 };
 
+mod upstream;
+
+pub(crate) use upstream::safe_message;
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,45 +40,110 @@ impl From<&str> for ProviderFailure {
 }
 
 impl ProviderFailure {
+    pub(crate) const INCOMPLETE_RESPONSE: &str = "model stopped before completing the response";
+
     pub fn plain(message: impl Into<String>) -> Self {
+        let message = message.into();
         let mut failure = Self {
-            message: message.into(),
+            message: upstream::plain_message(&message),
             status: None,
             error_type: None,
             code: None,
             param: None,
             retryable: true,
         };
-        failure.retryable = failure.allows_retry();
+        failure.retryable = !has_non_retryable_message(&message) && failure.allows_retry();
         failure
     }
 
     pub fn http(label: &str, status: u16, body: &str) -> Self {
-        let fields = error_fields(body);
+        let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+        let fields = parsed.as_ref().map(error_fields_value).unwrap_or_default();
+        let message = match &parsed {
+            Some(value) => upstream::message(value).or(fields.error_type.as_deref()),
+            None if body.trim_start().starts_with(['{', '[', '<']) => None,
+            None => Some(body.trim()).filter(|text| !text.is_empty()),
+        };
+        let fallback = StatusCode::from_u16(status)
+            .ok()
+            .and_then(|code| code.canonical_reason());
+        let detail =
+            upstream::plain_message(message.or(fallback).unwrap_or("Upstream request failed"));
         let mut failure = Self {
-            message: format!("{label} {status}: {body}"),
+            message: format!("{label} {status}: {detail}"),
             status: Some(status),
             error_type: fields.error_type,
             code: fields.code,
             param: fields.param,
             retryable: true,
         };
-        failure.retryable = failure.allows_retry();
+        failure.retryable = !has_non_retryable_message(body) && failure.allows_retry();
         failure
+    }
+
+    pub(crate) async fn http_response(
+        label: &str,
+        mut response: reqwest::Response,
+    ) -> Result<Self> {
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        const LIMIT: usize = 64 * 1024;
+        while let Some(chunk) = response.chunk().await? {
+            bytes.extend_from_slice(&chunk[..chunk.len().min(LIMIT - bytes.len())]);
+            if bytes.len() == LIMIT {
+                break;
+            }
+        }
+        Ok(Self::http(label, status, &String::from_utf8_lossy(&bytes)))
     }
 
     pub fn event(label: &str, message: impl Into<String>, value: &serde_json::Value) -> Self {
         let fields = error_fields_value(value);
+        let status = [
+            "/error/status",
+            "/error/status_code",
+            "/response/error/status",
+            "/status_code",
+            "/status",
+        ]
+        .iter()
+        .filter_map(|path| value.pointer(path))
+        .filter_map(|status| {
+            status
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .or_else(|| status.as_str()?.parse().ok())
+        })
+        .find(|status| (400..600).contains(status));
+        let message = message.into();
+        let detail = upstream::plain_message(&message);
         let mut failure = Self {
-            message: format!("{label} error: {}", message.into()),
-            status: None,
+            message: match status {
+                Some(status) => format!("{label} {status}: {detail}"),
+                None => format!("{label} error: {detail}"),
+            },
+            status,
             error_type: fields.error_type,
             code: fields.code,
             param: fields.param,
             retryable: true,
         };
-        failure.retryable = failure.allows_retry();
+        failure.retryable = !has_non_retryable_message(&message) && failure.allows_retry();
         failure
+    }
+
+    pub(crate) fn redact_secret(&mut self, secret: &str) {
+        if secret.is_empty() {
+            return;
+        }
+        if self.message.contains(secret) {
+            self.message = self.message.replace(secret, "[REDACTED]");
+        }
+        for field in [&mut self.code, &mut self.error_type, &mut self.param] {
+            if field.as_deref().is_some_and(|value| value.contains(secret)) {
+                *field = None;
+            }
+        }
     }
 
     pub fn allows_retry(&self) -> bool {
@@ -98,6 +167,13 @@ fn is_non_retryable_marker(value: &str) -> bool {
         "invalid_value"
             | "image_generation_user_error"
             | "invalid_request_error"
+            | "invalid_api_key"
+            | "invalid_api_key_error"
+            | "authentication_error"
+            | "permission_error"
+            | "permission_denied"
+            | "model_not_found"
+            | "context_length_exceeded"
             | "invalid_prompt"
             | "prompt_invalid"
             | "content_filter"
@@ -150,20 +226,11 @@ fn has_non_retryable_message(message: &str) -> bool {
     .any(|marker| normalized.contains(marker))
 }
 
+#[derive(Default)]
 struct ErrorFields {
     error_type: Option<String>,
     code: Option<String>,
     param: Option<String>,
-}
-
-fn error_fields(body: &str) -> ErrorFields {
-    serde_json::from_str::<serde_json::Value>(body)
-        .map(|value| error_fields_value(&value))
-        .unwrap_or(ErrorFields {
-            error_type: None,
-            code: None,
-            param: None,
-        })
 }
 
 fn error_fields_value(value: &serde_json::Value) -> ErrorFields {
@@ -187,8 +254,8 @@ fn text_field(value: &serde_json::Value, name: &str) -> Option<String> {
     value
         .get(name)
         .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+        .filter(|value| !value.is_empty() && value.len() <= 96)
+        .map(safe_message)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -214,7 +281,7 @@ pub enum Error {
     )]
     MigrationTimeout { stage: String, timeout_seconds: u64 },
     #[error("http error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(#[source] reqwest::Error),
     #[error("protobuf decode error: {0}")]
     Decode(#[from] prost::DecodeError),
     #[error("protobuf encode error: {0}")]
@@ -225,7 +292,35 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
+impl From<reqwest::Error> for Error {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error.without_url())
+    }
+}
+
 impl Error {
+    pub(crate) fn category(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "configuration",
+            Self::Protocol(_) => "protocol",
+            Self::Provider(_) => "provider",
+            Self::Http(source) if source.is_timeout() => "timeout",
+            Self::Http(source) if source.is_connect() => "connect",
+            Self::Http(source) if source.is_decode() => "response_decode",
+            Self::Http(source) if source.is_body() => "response_body",
+            Self::Http(_) => "transport",
+            Self::Cancelled => "cancelled",
+            Self::RunNotFound(_) => "run_not_found",
+            Self::Json(_) => "json",
+            Self::Decode(_) | Self::Encode(_) => "protobuf",
+            Self::Io(_) => "io",
+            Self::Store(_)
+            | Self::Database(_)
+            | Self::Migration(_)
+            | Self::MigrationTimeout { .. } => "storage",
+        }
+    }
+
     pub fn provider(message: String) -> Self {
         Self::Provider(ProviderFailure::plain(message))
     }
@@ -262,7 +357,12 @@ impl IntoResponse for Error {
             | Self::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         // 所有回给 UI 的错误统一落日志,否则失败原因只出现在前端提示里。
-        tracing::warn!(%status, error = %self, "request failed");
+        let upstream_status = match &self {
+            Self::Provider(failure) => failure.status,
+            Self::Http(source) => source.status().map(|code| code.as_u16()),
+            _ => None,
+        };
+        tracing::warn!(%status, reason = self.category(), upstream_status, "request failed");
         let code = match status {
             StatusCode::BAD_REQUEST => "invalid_argument",
             StatusCode::NOT_FOUND => "not_found",

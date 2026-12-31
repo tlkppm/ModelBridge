@@ -16,7 +16,27 @@ use crate::{
 
 use super::REPLAY_ENVELOPE_PREFIX;
 
+#[derive(Default)]
+pub(crate) struct HistoryImages {
+    pub references: Vec<ImageReference>,
+    pub invalid_references: usize,
+    pub invalid_inline: usize,
+}
+
+pub(crate) struct ImageReference {
+    pub index: usize,
+    pub id: BlobId,
+    pub size_bytes: Option<usize>,
+}
+
 pub fn decode(data: &[u8], internal_id: String) -> Result<CanonicalMessage> {
+    decode_with_images(data, internal_id).map(|(message, _)| message)
+}
+
+pub(crate) fn decode_with_images(
+    data: &[u8],
+    internal_id: String,
+) -> Result<(CanonicalMessage, HistoryImages)> {
     let value: Value = serde_json::from_slice(data)?;
     let role = match required_string(&value, "role")? {
         "system" => Role::System,
@@ -46,23 +66,25 @@ pub fn decode(data: &[u8], internal_id: String) -> Result<CanonicalMessage> {
         Role::User => Origin::User,
     };
     let runtime_event_id = wire_id.strip_prefix("runtime:").map(str::to_string);
+    let mut images = HistoryImages::default();
     let content = match role {
         Role::Assistant => decode_assistant(&value, &internal_id)?,
         Role::Tool => MessageContent::ToolResult(decode_tool_result(&value)?),
-        _ => decode_text(&value)?,
+        _ => decode_text(&value, &mut images)?,
     };
     let message_id = if runtime_event_id.is_some() || is_request_context {
         wire_id
     } else {
         internal_id
     };
-    Ok(CanonicalMessage {
+    let message = CanonicalMessage {
         message_id,
         role,
         origin,
         content,
         runtime_event_id,
-    })
+    };
+    Ok((message, images))
 }
 
 pub fn decode_pending(value: &str) -> Result<RecoveredToolRound> {
@@ -134,87 +156,160 @@ pub fn decode_pending(value: &str) -> Result<RecoveredToolRound> {
     })
 }
 
-fn decode_text(value: &Value) -> Result<MessageContent> {
+fn decode_text(value: &Value, images: &mut HistoryImages) -> Result<MessageContent> {
     let content = value.get("content").unwrap_or(&Value::Null);
     if let Some(text) = content.as_str() {
         return Ok(MessageContent::Parts {
             parts: vec![ContentPart::Text { text: text.into() }],
         });
     }
-    let parts = content
+    let content = content
         .as_array()
-        .ok_or_else(|| Error::Protocol("Cursor message content is not an array".into()))?
-        .iter()
-        .map(|part| match part.get("type").and_then(Value::as_str) {
-            Some("text") => Ok(ContentPart::Text {
-                text: required_string(part, "text")?.into(),
-            }),
-            Some("image") => decode_image_part(part),
+        .ok_or_else(|| Error::Protocol("Cursor message content is not an array".into()))?;
+    let mut parts = Vec::with_capacity(content.len());
+    for part in content {
+        let cursor_ref = part.pointer("/providerOptions/cursor/imageRef");
+        let decoded = match part.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(reference) = cursor_ref {
+                    let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
+                    if !text.is_empty() && text != "[An image is attached here.]" {
+                        parts.push(ContentPart::Text { text: text.into() });
+                    }
+                    images.reference(reference, parts.len())
+                } else {
+                    ContentPart::Text {
+                        text: required_string(part, "text")?.into(),
+                    }
+                }
+            }
+            Some("image_ref") => images.reference(part, parts.len()),
+            Some("image") => images.image(part, cursor_ref, parts.len()),
+            Some("file") if part_mime(part).starts_with("image/") => {
+                images.image(part, cursor_ref, parts.len())
+            }
             Some("file") => decode_file_part(part),
-            Some(kind) => Err(Error::Protocol(format!(
-                "unsupported Cursor message content part: {kind}"
-            ))),
-            None => Err(Error::Protocol(
-                "Cursor message content part is missing type".into(),
-            )),
-        })
-        .collect::<Result<Vec<_>>>()?;
+            Some(kind) => {
+                return Err(Error::Protocol(format!(
+                    "unsupported Cursor message content part: {kind}"
+                )))
+            }
+            None => {
+                return Err(Error::Protocol(
+                    "Cursor message content part is missing type".into(),
+                ))
+            }
+        };
+        parts.push(decoded);
+    }
     Ok(MessageContent::Parts { parts })
 }
 
-fn decode_image_part(part: &Value) -> Result<ContentPart> {
-    let raw = part
-        .get("image")
-        .or_else(|| part.get("data"))
-        .ok_or_else(|| Error::Protocol("Cursor message is missing image".into()))?;
-    let explicit_mime = part
-        .get("mimeType")
-        .or_else(|| part.get("mediaType"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    if let Some(text) = raw.as_str() {
-        let trimmed = text.trim();
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            return Ok(ContentPart::Text {
-                text: format!("[image url: {trimmed}]"),
-            });
+impl HistoryImages {
+    fn image(&mut self, part: &Value, cursor_ref: Option<&Value>, index: usize) -> ContentPart {
+        for raw in [part.get("image"), part.get("data")].into_iter().flatten() {
+            if let Some(image) = decode_inline_image(part, raw) {
+                return image;
+            }
         }
-        let (data_url_mime, b64) = parse_data_url(trimmed);
-        let bytes = decode_base64_bytes(b64)
-            .map_err(|error| Error::Protocol(format!("invalid Cursor image base64: {error}")))?;
-        let mime_type = explicit_mime
-            .or(data_url_mime)
-            .or_else(|| sniff_image_mime(&bytes))
-            .unwrap_or("image/png");
-        return Ok(ContentPart::Image {
-            mime_type: mime_type.into(),
-            data: bytes,
-        });
+        if let Some(reference) = cursor_ref.or_else(|| {
+            [Some(part), part.get("image"), part.get("data")]
+                .into_iter()
+                .flatten()
+                .find(|value| value.get("blobKey").is_some() || value.get("blob_key").is_some())
+        }) {
+            return self.reference(reference, index);
+        }
+        self.invalid_inline += 1;
+        unavailable_image()
     }
 
-    let bytes = decode_json_bytes(raw)
-        .ok_or_else(|| Error::Protocol("Cursor message is missing image".into()))?;
-    let mime_type = explicit_mime
-        .or_else(|| sniff_image_mime(&bytes))
-        .unwrap_or("image/png");
-    Ok(ContentPart::Image {
-        mime_type: mime_type.into(),
-        data: bytes,
+    fn reference(&mut self, value: &Value, index: usize) -> ContentPart {
+        if let Some(reference) = parse_image_reference(value, index) {
+            self.references.push(reference);
+        } else {
+            self.invalid_references += 1;
+        }
+        unavailable_image()
+    }
+}
+
+fn parse_image_reference(value: &Value, index: usize) -> Option<ImageReference> {
+    if value.get("note").is_some_and(Value::is_string)
+        || value.get("attachmentPath").is_some()
+        || value.get("attachment_path").is_some()
+    {
+        return None;
+    }
+    let key = value
+        .get("blob_key")
+        .or_else(|| value.get("blobKey"))?
+        .as_str()?;
+    let key = key.strip_prefix("inline-image/").unwrap_or(key);
+    let id = match key.len() {
+        64 => BlobId::from_bytes(&hex::decode(key).ok()?).ok()?,
+        43 | 44 if !key.bytes().any(|byte| byte.is_ascii_whitespace()) => {
+            BlobId::from_bytes(&decode_base64_bytes(key).ok()?).ok()?
+        }
+        _ => return None,
+    };
+    let size_bytes = match value.get("size_bytes").or_else(|| value.get("sizeBytes")) {
+        Some(Value::String(size)) => Some(size.parse().ok()?),
+        Some(size) => Some(usize::try_from(size.as_u64()?).ok()?),
+        None => None,
+    };
+    Some(ImageReference {
+        index,
+        id,
+        size_bytes,
     })
 }
 
-fn decode_file_part(part: &Value) -> Result<ContentPart> {
-    let mime = part
-        .get("mimeType")
+fn unavailable_image() -> ContentPart {
+    ContentPart::Text {
+        text: "[Historical image unavailable]".into(),
+    }
+}
+
+fn part_mime(part: &Value) -> &str {
+    part.get("mimeType")
         .or_else(|| part.get("mediaType"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .unwrap_or_default();
-    if mime.starts_with("image/") {
-        return decode_image_part(part);
+        .unwrap_or_default()
+}
+
+fn decode_inline_image(part: &Value, raw: &Value) -> Option<ContentPart> {
+    let (data_url_mime, data) = if let Some(text) = raw.as_str() {
+        let (mime, payload) = parse_data_url(text.trim());
+        (mime, decode_base64_bytes(payload).ok()?)
+    } else {
+        (None, decode_json_bytes(raw)?)
+    };
+    if data.is_empty() {
+        return None;
     }
+    let mime_type = Some(part_mime(part))
+        .filter(|mime| !mime.is_empty())
+        .or(data_url_mime)
+        .filter(|mime| {
+            mime.strip_prefix("image/").is_some_and(|kind| {
+                !kind.is_empty()
+                    && kind
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b".+-_".contains(&byte))
+            })
+        })
+        .or_else(|| sniff_image_mime(&data))
+        .unwrap_or("image/png");
+    Some(ContentPart::Image {
+        mime_type: mime_type.into(),
+        data,
+    })
+}
+
+fn decode_file_part(part: &Value) -> ContentPart {
+    let mime = part_mime(part);
     let filename = part
         .get("filename")
         .or_else(|| part.get("name"))
@@ -236,16 +331,16 @@ fn decode_file_part(part: &Value) -> Result<ContentPart> {
                 let header = filename
                     .map(|name| format!("[file: {name}]\n"))
                     .unwrap_or_default();
-                return Ok(ContentPart::Text {
+                return ContentPart::Text {
                     text: format!("{header}{text}"),
-                });
+                };
             }
         }
     }
     let label = filename.unwrap_or(if mime.is_empty() { "file" } else { mime });
-    Ok(ContentPart::Text {
+    ContentPart::Text {
         text: format!("[attached file: {label}]"),
-    })
+    }
 }
 
 fn parse_data_url(raw: &str) -> (Option<&str>, &str) {
@@ -301,7 +396,7 @@ fn decode_json_bytes(value: &Value) -> Option<Vec<u8>> {
     Some(indexed.into_iter().map(|(_, byte)| byte).collect())
 }
 
-fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         return Some("image/png");
     }

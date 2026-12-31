@@ -282,7 +282,22 @@ pub fn api_router(service: ControlService) -> Router {
             put(harness::set_enabled),
         )
         .with_state(service)
+        .route_layer(axum::middleware::from_fn(control_diagnostics))
         .layer(desktop_cors())
+}
+
+async fn control_diagnostics(
+    request: Request<Body>,
+    next: axum::middleware::Next,
+) -> Response<Body> {
+    use tracing::Instrument;
+
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or("unknown", |path| path.as_str());
+    let span = tracing::info_span!("control", method = %request.method(), route);
+    next.run(request).instrument(span).await
 }
 
 fn desktop_cors() -> CorsLayer {

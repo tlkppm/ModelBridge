@@ -1184,13 +1184,7 @@ async fn openai_models_at(
     let response = apply_discovery_headers(request, custom_headers)?
         .send()
         .await?;
-    let status = response.status();
-    let body: serde_json::Value = response.json().await?;
-    if !status.is_success() {
-        return Err(Error::provider(format!(
-            "model discovery failed ({status}): {body}"
-        )));
-    }
+    let body = discovery_body(response, api_key, custom_headers).await?;
     Ok(model_ids(body.get("data").unwrap_or(&body)))
 }
 
@@ -1232,13 +1226,7 @@ async fn anthropic_models_at(
         let response = apply_discovery_headers(request, custom_headers)?
             .send()
             .await?;
-        let status = response.status();
-        let body: serde_json::Value = response.json().await?;
-        if !status.is_success() {
-            return Err(Error::provider(format!(
-                "model discovery failed ({status}): {body}"
-            )));
-        }
+        let body = discovery_body(response, api_key, custom_headers).await?;
         found.extend(model_ids(body.get("data").unwrap_or(&body)));
         if body.get("has_more").and_then(serde_json::Value::as_bool) != Some(true) {
             break;
@@ -1254,6 +1242,31 @@ async fn anthropic_models_at(
         }
     }
     Ok(found.into_iter().collect())
+}
+
+async fn discovery_body(
+    response: reqwest::Response,
+    api_key: &str,
+    custom_headers: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    if !response.status().is_success() {
+        let mut failure =
+            crate::ProviderFailure::http_response("Model discovery", response).await?;
+        failure.redact_secret(api_key);
+        if let Some(headers) = custom_headers.as_object() {
+            for value in headers.values().filter_map(serde_json::Value::as_str) {
+                failure.redact_secret(value);
+            }
+        }
+        return Err(Error::Provider(failure));
+    }
+    response.json().await.map_err(|error| {
+        if error.is_decode() {
+            Error::provider("Model discovery returned an unreadable response. Check the API base URL and protocol.".into())
+        } else {
+            error.into()
+        }
+    })
 }
 
 fn model_ids(value: &serde_json::Value) -> Vec<String> {

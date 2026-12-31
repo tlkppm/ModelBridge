@@ -20,17 +20,36 @@ pub(super) async fn log_request(request: Request<Body>, next: Next) -> Response<
     );
     async move {
         let started = Instant::now();
-        tracing::info!("Cursor diagnostic: HTTP request received");
+        tracing::debug!("Cursor diagnostic: HTTP request received");
         let response = next.run(request).await;
-        tracing::info!(
-            status = response.status().as_u16(),
-            elapsed_ms = started.elapsed().as_millis(),
-            streaming = response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .is_some_and(|value| value == "text/event-stream"),
-            "Cursor diagnostic: HTTP response headers ready"
-        );
+        let status = response.status();
+        let elapsed_ms = started.elapsed().as_millis();
+        let streaming = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|value| value == "text/event-stream");
+        if status.is_client_error() || status.is_server_error() {
+            tracing::warn!(
+                status = status.as_u16(),
+                elapsed_ms,
+                streaming,
+                "Cursor diagnostic: HTTP response headers ready"
+            );
+        } else if elapsed_ms >= 2_000 {
+            tracing::info!(
+                status = status.as_u16(),
+                elapsed_ms,
+                streaming,
+                "Cursor diagnostic: slow HTTP response"
+            );
+        } else {
+            tracing::debug!(
+                status = status.as_u16(),
+                elapsed_ms,
+                streaming,
+                "Cursor diagnostic: HTTP response headers ready"
+            );
+        }
         response
     }
     .instrument(span)
@@ -246,6 +265,7 @@ mod tests {
             .without_time()
             .with_ansi(false)
             .with_writer(move || LogWriter(writer.clone()))
+            .with_max_level(tracing::Level::DEBUG)
             .finish();
         let send = || {
             forward(
@@ -271,6 +291,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn normal_http_traffic_is_quiet_but_failures_remain_visible_at_info() {
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(writer.clone()))
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let router = Router::new()
+            .route("/ok", post(|| async { StatusCode::OK }))
+            .route("/failure", post(|| async { StatusCode::BAD_GATEWAY }))
+            .layer(middleware::from_fn(log_request));
+        async {
+            for path in ["/ok", "/failure"] {
+                router
+                    .clone()
+                    .oneshot(Request::post(path).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+            }
+        }
+        .with_subscriber(subscriber)
+        .await;
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(!logs.contains("/ok"));
+        assert!(logs.contains("/failure"));
+        assert!(logs.contains("status=502"));
+    }
+
+    #[tokio::test]
     async fn request_logging_preserves_the_response_and_omits_sensitive_data() {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let writer = logs.clone();
@@ -278,6 +329,7 @@ mod tests {
             .without_time()
             .with_ansi(false)
             .with_writer(move || LogWriter(writer.clone()))
+            .with_max_level(tracing::Level::DEBUG)
             .finish();
         let router = Router::new()
             .route(

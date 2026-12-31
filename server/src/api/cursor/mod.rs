@@ -4,6 +4,7 @@ pub mod bidi;
 mod diagnostics;
 mod handlers;
 mod health;
+mod metadata_cache;
 pub mod proxy;
 mod run_sse;
 

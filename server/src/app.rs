@@ -1,5 +1,9 @@
 //! Assembles server dependencies and starts the application services.
-use std::{future::IntoFuture, net::SocketAddr, time::Duration};
+use std::{
+    future::{Future, IntoFuture},
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -176,7 +180,7 @@ impl App {
         self.registry.web_cache().set_service_addr(address);
         self.harness.set_backend_addr(address);
         let startup_harness = self.harness.clone();
-        tokio::spawn(async move {
+        let startup = tokio::spawn(async move {
             startup_harness.sync_on_startup().await;
         });
         tracing::info!(%address, "cursor server listening");
@@ -190,27 +194,62 @@ impl App {
             .into_future();
         tokio::pin!(server);
 
-        tokio::select! {
-            result = &mut server => {
-                if let Err(error) = harness.disable().await {
-                    tracing::warn!(%error, "failed to disable Cursor harness after server stop");
-                }
-                result?
-            },
-            () = shutdown.cancelled() => {
-                let disable_harness = async {
-                    if let Err(error) = harness.disable().await {
-                        tracing::warn!(%error, "failed to disable Cursor harness during shutdown");
-                    }
-                };
-                tokio::join!(disable_harness, registry.shutdown());
-                match tokio::time::timeout(Duration::from_secs(4), &mut server).await {
-                    Ok(result) => result?,
-                    Err(_) => tracing::warn!("graceful shutdown timed out; forcing server close"),
-                }
+        let stopped = tokio::select! {
+            biased;
+            () = shutdown.cancelled() => None,
+            result = &mut server => Some(result),
+        };
+        harness.begin_shutdown();
+        startup.abort();
+        let drain = async {
+            match stopped {
+                Some(result) => result,
+                None => server.await,
+            }
+        };
+        let (startup, disabled, _, http) = tokio::join!(
+            shutdown_phase("startup", Duration::from_secs(1), startup),
+            shutdown_phase("harness", Duration::from_secs(10), harness.disable()),
+            shutdown_phase("registry", Duration::from_secs(4), registry.shutdown()),
+            shutdown_phase("http", Duration::from_secs(4), drain),
+        );
+        if let Some(Err(error)) = startup {
+            if !error.is_cancelled() {
+                tracing::warn!(%error, "Cursor harness startup task failed");
             }
         }
+        if let Some(Err(error)) = disabled {
+            tracing::warn!(%error, "failed to disable Cursor harness during shutdown");
+        }
+        if let Some(result) = http {
+            result?;
+        }
         Ok(())
+    }
+}
+
+async fn shutdown_phase<T>(
+    phase: &'static str,
+    limit: Duration,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let started = Instant::now();
+    let result = tokio::time::timeout(limit, work).await;
+    let elapsed_ms = started.elapsed().as_millis();
+    match result {
+        Ok(value) => {
+            tracing::info!(phase, elapsed_ms, "server shutdown phase finished");
+            Some(value)
+        }
+        Err(_) => {
+            tracing::warn!(
+                phase,
+                elapsed_ms,
+                limit_ms = limit.as_millis(),
+                "server shutdown phase timed out"
+            );
+            None
+        }
     }
 }
 
@@ -243,4 +282,21 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
     tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_bounds_stalled_work_and_keeps_other_errors() {
+        let (stalled, failed) = tokio::join!(
+            shutdown_phase("stalled", Duration::ZERO, std::future::pending::<()>()),
+            shutdown_phase("failed", Duration::from_secs(1), async {
+                Err::<(), _>("failure")
+            }),
+        );
+        assert!(stalled.is_none());
+        assert_eq!(failed, Some(Err("failure")));
+    }
 }

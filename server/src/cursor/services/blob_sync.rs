@@ -148,6 +148,14 @@ impl BlobSynchronizer {
     }
 
     pub async fn get(&self, blob_id: &BlobId) -> Result<Option<Vec<u8>>> {
+        self.get_with_timeout(blob_id, GET_TIMEOUT).await
+    }
+
+    pub(crate) async fn get_with_timeout(
+        &self,
+        blob_id: &BlobId,
+        limit: Duration,
+    ) -> Result<Option<Vec<u8>>> {
         if let Some(data) = self.inner.store.get_blob(blob_id).await? {
             if let Some(trace) = self.inner.handle.trace() {
                 trace.linked_blob(
@@ -197,7 +205,7 @@ impl BlobSynchronizer {
         let result = tokio::select! {
             result = receiver => result.map_err(|_| Error::Protocol("KV GET response channel closed".into()))?,
             _ = cancellation.cancelled() => Err(Error::Cancelled),
-            _ = tokio::time::sleep(GET_TIMEOUT) => Err(Error::Protocol(format!("KV GET timed out: {}", blob_id.to_base64()))),
+            _ = tokio::time::sleep(limit) => Err(Error::Protocol("KV GET timed out".into())),
         };
         let result = match result {
             Err(_) if cancellation.is_cancelled() => Err(Error::Cancelled),

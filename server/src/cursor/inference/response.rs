@@ -454,27 +454,46 @@ pub async fn stream_provider_invocation<F>(
         }
     }
 
+    if !saw_done && failure.is_none() {
+        failure = Some(if cancel.is_cancelled() {
+            Error::Cancelled
+        } else {
+            Error::provider("The upstream stream closed before the response was complete.".into())
+        });
+    }
     if let Some(error) = failure {
         let mapped = map_error(&error);
-        let _ = send_response(
-            &mut emit,
-            &invocation_id,
-            Response::Error(InferenceStreamError {
-                message: mapped.message.clone(),
-                code: mapped.code_str.to_owned(),
-                is_input_token_limit_error: mapped.is_input_limit,
-                is_output_token_limit_error: mapped.is_output_limit,
-                error_type: mapped.error_type,
-            }),
-        );
+        let mut terminal =
+            crate::cursor::protocol::errors::invocation_error(&error, mapped.connect_code);
+        if !matches!(error, Error::Cancelled) {
+            let upstream_status = match &error {
+                Error::Provider(failure) => failure.status,
+                _ => None,
+            };
+            tracing::warn!(
+                reason = error.category(),
+                upstream_status,
+                kind = mapped.code_str,
+                "RunInference invocation failed"
+            );
+        }
+        if mapped.is_input_limit || mapped.is_output_limit {
+            terminal.code = mapped.connect_code;
+            send_response(
+                &mut emit,
+                &invocation_id,
+                Response::Error(InferenceStreamError {
+                    message: terminal.message.clone(),
+                    code: mapped.code_str.to_owned(),
+                    is_input_token_limit_error: mapped.is_input_limit,
+                    is_output_token_limit_error: mapped.is_output_limit,
+                    error_type: mapped.error_type,
+                }),
+            );
+        }
         let _ = emit(ServerPayload::InvocationEnd(RunInferenceInvocationEnd {
             invocation_id,
-            error: Some(RunInferenceInvocationError {
-                code: mapped.connect_code,
-                message: mapped.message,
-                details: Vec::new(),
-                refusal: REFUSAL_UNSPECIFIED,
-            }),
+            error: Some(terminal),
             delta_refused: None,
         }));
         return;
@@ -545,20 +564,6 @@ pub async fn stream_provider_invocation<F>(
                 }),
             );
         }
-    }
-
-    if !saw_done && all_text.is_empty() && reasoning_parts.is_empty() && tools.is_empty() {
-        let _ = emit(ServerPayload::InvocationEnd(RunInferenceInvocationEnd {
-            invocation_id,
-            error: Some(RunInferenceInvocationError {
-                code: 13,
-                message: "provider stream ended without any output".into(),
-                details: Vec::new(),
-                refusal: REFUSAL_UNSPECIFIED,
-            }),
-            delta_refused: None,
-        }));
-        return;
     }
 
     let _ = send_response(
@@ -760,7 +765,6 @@ fn normalize_tool_args_json(raw: &str) -> String {
 }
 
 struct MappedError {
-    message: String,
     code_str: &'static str,
     connect_code: i32,
     error_type: i32,
@@ -769,48 +773,21 @@ struct MappedError {
 }
 
 fn map_error(error: &Error) -> MappedError {
-    match error {
-        Error::Cancelled => MappedError {
-            message: "invocation cancelled".into(),
-            code_str: "canceled",
-            connect_code: 1,
-            error_type: ERROR_TYPE_UNKNOWN,
-            is_input_limit: false,
-            is_output_limit: false,
-        },
-        Error::Provider(failure) => map_provider_failure(failure),
-        Error::Config(message) => MappedError {
-            message: message.clone(),
-            code_str: "failed_precondition",
-            connect_code: 9,
-            error_type: ERROR_TYPE_UNKNOWN,
-            is_input_limit: false,
-            is_output_limit: false,
-        },
-        Error::RunNotFound(message) => MappedError {
-            message: message.clone(),
-            code_str: "not_found",
-            connect_code: 5,
-            error_type: ERROR_TYPE_UNKNOWN,
-            is_input_limit: false,
-            is_output_limit: false,
-        },
-        Error::Http(err) => MappedError {
-            message: err.to_string(),
-            code_str: "unavailable",
-            connect_code: 14,
-            error_type: ERROR_TYPE_OVERLOADED,
-            is_input_limit: false,
-            is_output_limit: false,
-        },
-        other => MappedError {
-            message: other.to_string(),
-            code_str: "internal",
-            connect_code: 13,
-            error_type: ERROR_TYPE_UNKNOWN,
-            is_input_limit: false,
-            is_output_limit: false,
-        },
+    let (code_str, connect_code, error_type) = match error {
+        Error::Cancelled => ("canceled", 1, ERROR_TYPE_UNKNOWN),
+        Error::Provider(failure) => return map_provider_failure(failure),
+        Error::Config(_) => ("failed_precondition", 9, ERROR_TYPE_UNKNOWN),
+        Error::RunNotFound(_) => ("not_found", 5, ERROR_TYPE_UNKNOWN),
+        Error::Http(_) => ("unavailable", 14, ERROR_TYPE_OVERLOADED),
+        Error::Protocol(_) => ("invalid_argument", 3, ERROR_TYPE_UNKNOWN),
+        _ => ("internal", 13, ERROR_TYPE_UNKNOWN),
+    };
+    MappedError {
+        code_str,
+        connect_code,
+        error_type,
+        is_input_limit: false,
+        is_output_limit: false,
     }
 }
 
@@ -835,7 +812,6 @@ fn map_provider_failure(failure: &ProviderFailure) -> MappedError {
         || lower.contains("input token limit");
     if is_input_limit {
         return MappedError {
-            message: failure.message.clone(),
             code_str: "invalid_argument",
             connect_code: 3,
             error_type: ERROR_TYPE_INPUT_TOKEN_LIMIT,
@@ -849,7 +825,6 @@ fn map_provider_failure(failure: &ProviderFailure) -> MappedError {
         || code_lower.contains("max_output_tokens");
     if is_output_limit {
         return MappedError {
-            message: failure.message.clone(),
             code_str: "invalid_argument",
             connect_code: 3,
             error_type: ERROR_TYPE_OUTPUT_TOKEN_LIMIT,
@@ -863,7 +838,6 @@ fn map_provider_failure(failure: &ProviderFailure) -> MappedError {
         || code_lower.contains("rate_limit")
     {
         return MappedError {
-            message: failure.message.clone(),
             code_str: "resource_exhausted",
             connect_code: 8,
             error_type: ERROR_TYPE_RATE_LIMIT,
@@ -877,7 +851,6 @@ fn map_provider_failure(failure: &ProviderFailure) -> MappedError {
         || code_lower.contains("invalid_api_key")
     {
         return MappedError {
-            message: failure.message.clone(),
             code_str: "unauthenticated",
             connect_code: 16,
             error_type: ERROR_TYPE_AUTHENTICATION,
@@ -888,7 +861,6 @@ fn map_provider_failure(failure: &ProviderFailure) -> MappedError {
 
     if failure.status == Some(403) || type_lower.contains("permission") {
         return MappedError {
-            message: failure.message.clone(),
             code_str: "permission_denied",
             connect_code: 7,
             error_type: ERROR_TYPE_PERMISSION,
@@ -902,7 +874,6 @@ fn map_provider_failure(failure: &ProviderFailure) -> MappedError {
         || lower.contains("overloaded")
     {
         return MappedError {
-            message: failure.message.clone(),
             code_str: "unavailable",
             connect_code: 14,
             error_type: ERROR_TYPE_OVERLOADED,
@@ -917,7 +888,6 @@ fn map_provider_failure(failure: &ProviderFailure) -> MappedError {
         || lower.contains("safety")
     {
         return MappedError {
-            message: failure.message.clone(),
             code_str: "invalid_argument",
             connect_code: 3,
             error_type: ERROR_TYPE_CONTENT_FILTER,
@@ -927,7 +897,6 @@ fn map_provider_failure(failure: &ProviderFailure) -> MappedError {
     }
 
     MappedError {
-        message: failure.message.clone(),
         code_str: "internal",
         connect_code: 13,
         error_type: ERROR_TYPE_UNKNOWN,

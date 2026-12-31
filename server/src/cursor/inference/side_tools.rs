@@ -380,7 +380,7 @@ pub async fn run_generate_image(
             RunGenerateImageResponse {
                 result: Some(run_generate_image_response::Result::Error(
                     RunGenerateImageError {
-                        error: error.to_string(),
+                        error: crate::cursor::protocol::errors::user_message(&error),
                         model_restricted: false,
                         provider_status_code,
                         content_safety_blocked,

@@ -38,22 +38,14 @@ pub async fn bootstrap_statsig(
         .cursor_runtime_settings()
         .await?
         .local_loop_enabled;
-    match proxy::forward_buffered(&upstream, request).await {
-        Ok(response) if response.status.is_success() => {
-            match patch_upstream(response, local_loop_enabled) {
-                Ok(response) => Ok(response),
-                Err(error) => {
-                    tracing::warn!(%error, "Cursor Statsig bootstrap was invalid; using local bootstrap");
-                    local_response(local_loop_enabled)
-                }
-            }
-        }
-        Ok(response) => {
-            tracing::debug!(status = %response.status, "Cursor Statsig bootstrap was rejected; using local bootstrap");
-            local_response(local_loop_enabled)
-        }
-        Err(error) => {
-            tracing::debug!(%error, "Cursor Statsig bootstrap was unavailable; using local bootstrap");
+    match proxy::forward_metadata(&upstream, request, move |response| {
+        patch_upstream(response, local_loop_enabled)
+    })
+    .await
+    {
+        Ok(response) => Ok(response),
+        Err(_) => {
+            tracing::debug!("Cursor Statsig bootstrap unavailable; using local bootstrap");
             local_response(local_loop_enabled)
         }
     }
