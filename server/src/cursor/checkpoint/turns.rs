@@ -16,6 +16,54 @@ pub(super) struct TurnFrontier {
     pub(super) current: pb::AgentConversationTurnStructure,
 }
 
+fn append_step(
+    turn: &mut pb::AgentConversationTurnStructure,
+    step: &pb::ConversationStep,
+    id: BlobId,
+) -> Result<()> {
+    if matches!(
+        step.message,
+        Some(pb::conversation_step::Message::AssistantMessage(_))
+    ) {
+        let index = u32::try_from(turn.steps.len())
+            .map_err(|_| Error::Protocol("Cursor assistant step index overflow".into()))?;
+        turn.assistant_text_step_indices.push(index);
+    }
+    turn.steps.push(id.as_bytes().to_vec());
+    Ok(())
+}
+
+fn read_image_edges(step: &pb::ConversationStep) -> Result<Vec<BlobEdge>> {
+    let Some(pb::conversation_step::Message::ToolCall(call)) = &step.message else {
+        return Ok(Vec::new());
+    };
+    let Some(pb::tool_call::Tool::ReadToolCall(read)) = &call.tool else {
+        return Ok(Vec::new());
+    };
+    let Some(pb::read_tool_result::Result::Success(success)) = read
+        .result
+        .as_ref()
+        .and_then(|result| result.result.as_ref())
+    else {
+        return Ok(Vec::new());
+    };
+    let mut edges = Vec::new();
+    let path = "tool_call.read_tool_call.result.success";
+    if let Some(pb::read_tool_success::Output::DataBlobId(id)) = &success.output {
+        edges.push(BlobEdge {
+            child: BlobId::from_bytes(id)?,
+            field_name: format!("{path}.data_blob_id"),
+        });
+    }
+    for (index, id) in success.page_image_blob_ids.iter().enumerate() {
+        edges.push(BlobEdge {
+            child: BlobId::from_bytes(id)?,
+            field_name: format!("{path}.page_image_blob_ids[{index}]"),
+        });
+    }
+    Ok(edges)
+}
+
 impl CheckpointBuilder {
     pub(super) async fn project_turns(
         &mut self,
@@ -35,8 +83,9 @@ impl CheckpointBuilder {
         for step in &presentation.steps {
             let mut encoded = Vec::new();
             step.encode(&mut encoded)?;
-            let id = self.sync.persist(&encoded, &[]).await?;
-            turn.current.steps.push(id.as_bytes().to_vec());
+            let edges = read_image_edges(step)?;
+            let id = self.sync.persist(&encoded, &edges).await?;
+            append_step(&mut turn.current, step, id)?;
         }
         if changed || turn.current_id.is_none() {
             let wrapper = pb::ConversationTurnStructure {
@@ -91,11 +140,12 @@ impl CheckpointBuilder {
                 current_id: None,
                 current: pb::AgentConversationTurnStructure {
                     user_message: user_id.as_bytes().to_vec(),
-                    steps: Vec::new(),
+                    user_message_id: (!user.message_id.trim().is_empty())
+                        .then(|| user.message_id.trim().to_owned()),
                     request_id: Some(self.sync.request_id().into()),
-                    encrypted_model: None,
-                    dynamic_tool_count: None,
-                    send_message_step_indices: Vec::new(),
+                    thread_id: user.thread_id,
+                    assistant_text_steps_recorded: Some(true),
+                    ..Default::default()
                 },
             });
             return Ok(());
@@ -123,5 +173,57 @@ impl CheckpointBuilder {
             current,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appended_text_uses_absolute_step_indices_without_certifying_legacy_steps() {
+        let mut turn = pb::AgentConversationTurnStructure {
+            steps: vec![vec![1; 32]],
+            assistant_text_step_indices: vec![0],
+            ..Default::default()
+        };
+        for message in [
+            pb::conversation_step::Message::ThinkingMessage(Default::default()),
+            pb::conversation_step::Message::AssistantMessage(Default::default()),
+        ] {
+            let step = pb::ConversationStep {
+                message: Some(message),
+            };
+            append_step(&mut turn, &step, BlobId::digest(&step.encode_to_vec())).unwrap();
+        }
+        assert_eq!(turn.assistant_text_step_indices, [0, 2]);
+        assert_eq!(turn.assistant_text_steps_recorded, None);
+    }
+
+    #[test]
+    fn read_step_links_the_image_and_each_page_blob() {
+        let success = pb::ReadToolSuccess {
+            output: Some(pb::read_tool_success::Output::DataBlobId(vec![1; 32])),
+            page_image_blob_ids: vec![vec![2; 32], vec![3; 32]],
+            ..Default::default()
+        };
+        let read = pb::ReadToolCall {
+            args: None,
+            result: Some(pb::ReadToolResult {
+                result: Some(pb::read_tool_result::Result::Success(success)),
+            }),
+        };
+        let step = pb::ConversationStep {
+            message: Some(pb::conversation_step::Message::ToolCall(pb::ToolCall {
+                tool: Some(pb::tool_call::Tool::ReadToolCall(read)),
+                ..Default::default()
+            })),
+        };
+        let edges = read_image_edges(&step).unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[0].child.as_bytes(), &[1; 32]);
+        assert!(edges[0].field_name.ends_with(".data_blob_id"));
+        assert_eq!(edges[2].child.as_bytes(), &[3; 32]);
+        assert!(edges[2].field_name.ends_with(".page_image_blob_ids[1]"));
     }
 }

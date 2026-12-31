@@ -35,6 +35,7 @@ struct Inner {
     next_id: AtomicU32,
     set_requests: Mutex<HashMap<u32, PendingSet>>,
     acked_blobs: Mutex<HashSet<BlobId>>,
+    received_blobs: Mutex<HashSet<BlobId>>,
     get_requests: Mutex<HashMap<u32, PendingGet>>,
 }
 
@@ -59,6 +60,7 @@ impl BlobSynchronizer {
                 next_id: AtomicU32::new(1),
                 set_requests: Mutex::new(HashMap::new()),
                 acked_blobs: Mutex::new(HashSet::new()),
+                received_blobs: Mutex::new(HashSet::new()),
                 get_requests: Mutex::new(HashMap::new()),
             }),
         }
@@ -171,6 +173,21 @@ impl BlobSynchronizer {
             }
             return Ok(Some(data));
         }
+        self.get_from_client(blob_id, limit).await
+    }
+
+    pub(crate) async fn get_from_client(
+        &self,
+        blob_id: &BlobId,
+        limit: Duration,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.inner.received_blobs.lock().await.contains(blob_id) {
+            if let Some(data) = self.inner.store.get_blob(blob_id).await? {
+                if BlobId::digest(&data) == *blob_id {
+                    return Ok(Some(data));
+                }
+            }
+        }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         self.inner.get_requests.lock().await.insert(
@@ -259,13 +276,14 @@ impl BlobSynchronizer {
     pub async fn cache_received(&self, blob_id: &BlobId, data: &[u8]) -> Result<()> {
         let actual = BlobId::digest(data);
         if actual != *blob_id {
-            return Err(Error::Protocol(format!(
-                "received Blob hash mismatch: expected {}, got {}",
-                blob_id.to_base64(),
-                actual.to_base64()
-            )));
+            return Err(Error::Protocol("received Blob hash mismatch".into()));
         }
         self.inner.store.put_blob(data, &[]).await?;
+        self.inner
+            .received_blobs
+            .lock()
+            .await
+            .insert(blob_id.clone());
         Ok(())
     }
 
@@ -325,6 +343,7 @@ impl BlobSynchronizer {
                             )))
                         } else {
                             self.inner.store.put_blob(&data, &[]).await?;
+                            self.inner.received_blobs.lock().await.insert(actual);
                             Ok(Some(data))
                         }
                     } else {

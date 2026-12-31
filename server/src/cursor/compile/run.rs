@@ -21,7 +21,7 @@ use crate::{
     Error, Result,
 };
 
-use super::{break_messages, context, insert_messages, model};
+use super::{break_messages, context, history, insert_messages, model};
 
 #[cfg(test)]
 #[path = "run_tests.rs"]
@@ -54,7 +54,7 @@ pub struct CursorRunContext {
 pub(crate) struct PrepareDependencies<'a> {
     pub compiler: &'a PromptCompiler,
     pub store: &'a Store,
-    pub checkpoint: &'a CheckpointBuilder,
+    pub checkpoint: &'a mut CheckpointBuilder,
     pub blob_sync: &'a BlobSynchronizer,
     pub context_sync: &'a RequestContextSynchronizer,
     pub local_rules_dir: Option<&'a std::path::Path>,
@@ -83,48 +83,52 @@ pub(crate) async fn prepare(
             .unwrap_or_else(|| request_id.into()),
     );
     let run_id = execution_run_id(request_id);
-    let mut base_messages = if request.conversation_state.is_some() {
-        Some(
-            checkpoint
-                .hydrate_messages(
-                    request.conversation_state.as_ref(),
-                    &request.pre_fetched_blobs,
-                    &conversation_id,
-                )
-                .await?,
+    let (primary, trailing) = history::sources(request);
+    let mut base_messages = checkpoint
+        .hydrate_with_history(
+            request.conversation_state.as_ref(),
+            &request.pre_fetched_blobs,
+            &conversation_id,
+            primary,
         )
-    } else {
-        None
-    };
+        .await?;
+    let has_roots = !base_messages.is_empty();
+    if has_roots {
+        validate_prompt_root(&base_messages)?;
+        base_messages.remove(0);
+    }
+    if !has_roots && primary.is_none() && trailing.is_some() {
+        base_messages = store.load_current_messages(&conversation_id).await?;
+    }
+    let (imported, appended) = history::merge(&mut base_messages, primary, trailing)?;
     if let Some(trace) = blob_sync.trace() {
-        let hydrated_messages = base_messages.as_deref().unwrap_or_default();
-        let hydrated_images = hydrated_messages
+        let source = if imported != 0 {
+            "conversation_history"
+        } else if has_roots {
+            "root_prompt_messages_json"
+        } else if appended != 0 && appended == base_messages.len() {
+            "trailing_conversation_history"
+        } else {
+            "store"
+        };
+        let hydrated_images = base_messages
             .iter()
-            .map(|message| match &message.content {
-                MessageContent::Parts { parts } => parts
-                    .iter()
-                    .filter(|part| matches!(part, ContentPart::Image { .. }))
-                    .count(),
-                _ => 0,
+            .flat_map(|message| match &message.content {
+                MessageContent::Parts { parts } => parts.as_slice(),
+                MessageContent::ToolResult(result) => result.provider_parts.as_slice(),
+                MessageContent::Assistant { .. } => &[],
             })
-            .sum::<usize>();
-        let history = request
-            .action
-            .as_ref()
-            .and_then(|action| action.action.as_ref())
-            .and_then(|action| match action {
-                pb::conversation_action::Action::UserMessageAction(action) => {
-                    action.conversation_history.as_ref()
-                }
-                _ => None,
-            });
+            .filter(|part| matches!(part, ContentPart::Image { .. }))
+            .count();
         let summary = serde_json::json!({
             "checkpoint_root_count": request.conversation_state.as_ref().map_or(0, |state| state.root_prompt_messages_json.len()),
             "checkpoint_turn_count": request.conversation_state.as_ref().map_or(0, |state| state.turns.len()),
-            "conversation_history_message_count": history.map_or(0, |history| history.messages.len()),
-            "hydrated_message_count": hydrated_messages.len(),
+            "conversation_history_message_count": primary.map_or(0, |history| history.messages.len()),
+            "trailing_conversation_history_message_count": trailing.map_or(0, |history| history.messages.len()),
+            "trailing_messages_appended": appended,
+            "hydrated_message_count": base_messages.len(),
             "hydrated_image_count": hydrated_images,
-            "selected_source": "root_prompt_messages_json",
+            "selected_source": source,
         });
         let encoded = serde_json::to_vec(&summary)?;
         trace.artifact("history_projection", "byok_server", &encoded, summary);
@@ -199,15 +203,12 @@ pub(crate) async fn prepare(
         compacting,
         "Cursor diagnostic: model tool catalog prepared"
     );
-    let proposed_base_checkpoint_id = match base_messages.as_mut() {
-        Some(messages) if !messages.is_empty() => {
-            validate_prompt_root(messages)?;
-            messages.retain(|message| {
-                !(message.role == Role::System && message.origin == Origin::Prompt)
-            });
-            store.import_checkpoint(&conversation_id, messages).await?
-        }
-        Some(_) | None => store.ensure_conversation(&conversation_id).await?,
+    let proposed_base_checkpoint_id = if has_roots || !base_messages.is_empty() {
+        store
+            .import_checkpoint(&conversation_id, &base_messages)
+            .await?
+    } else {
+        store.ensure_conversation(&conversation_id).await?
     };
     let base_checkpoint_id = match input_id.as_deref() {
         Some(input_id) => {
@@ -219,11 +220,7 @@ pub(crate) async fn prepare(
     };
     let mut projected_user_context = if input_id.is_some() && !compacting && !background_completion
     {
-        break_messages::compile_request_context(
-            "identity",
-            &request_context,
-            base_messages.as_deref().unwrap_or_default(),
-        )?
+        break_messages::compile_request_context("identity", &request_context, &base_messages)?
     } else {
         None
     };
@@ -266,7 +263,7 @@ pub(crate) async fn prepare(
                 None => break_messages::compile_request_context(
                     event_id,
                     &request_context,
-                    base_messages.as_deref().unwrap_or_default(),
+                    &base_messages,
                 )?,
             }
         }
@@ -404,16 +401,19 @@ fn runtime_message_text(message: &CanonicalMessage) -> Result<String> {
 }
 
 fn validate_prompt_root(messages: &[CanonicalMessage]) -> Result<()> {
-    let prompts = messages
-        .iter()
-        .filter(|message| message.role == Role::System && message.origin == Origin::Prompt)
-        .collect::<Vec<_>>();
-    let [prompt] = prompts.as_slice() else {
-        return Err(Error::Protocol(format!(
-            "Cursor history contains {} system prompt roots",
-            prompts.len()
-        )));
+    let Some((prompt, history)) = messages.split_first() else {
+        return Err(Error::Protocol(
+            "Cursor history has no system prompt root".into(),
+        ));
     };
+    if prompt.role != Role::System
+        || prompt.origin != Origin::Prompt
+        || history.iter().any(|message| message.role == Role::System)
+    {
+        return Err(Error::Protocol(
+            "Cursor history requires one leading system prompt root".into(),
+        ));
+    }
     let MessageContent::Parts { parts } = &prompt.content else {
         return Err(Error::Protocol(
             "Cursor system prompt root is not textual content".into(),
@@ -476,7 +476,7 @@ fn action(
                 };
                 let empty_state = pb::ConversationStateStructure::default();
                 let state = request.conversation_state.as_ref().unwrap_or(&empty_state);
-                let identity = serde_json::to_vec(&(
+                let mut identity = serde_json::to_vec(&(
                     conversation_id.as_str(),
                     subagent_type,
                     &state.root_prompt_messages_json,
@@ -484,6 +484,23 @@ fn action(
                     &state.summary,
                     &user.text,
                 ))?;
+                for (tag, history) in [
+                    (
+                        7,
+                        action
+                            .conversation_history
+                            .as_ref()
+                            .filter(|_| state.root_prompt_messages_json.len() <= 1),
+                    ),
+                    (8, action.trailing_conversation_history.as_ref()),
+                ] {
+                    if let Some(history) = history.filter(|history| !history.messages.is_empty()) {
+                        identity.push(tag);
+                        identity.extend_from_slice(
+                            BlobId::digest(&prost::Message::encode_to_vec(history)).as_bytes(),
+                        );
+                    }
+                }
                 user.message_id =
                     format!("subagent-user:{}", BlobId::digest(&identity).to_base64());
             }

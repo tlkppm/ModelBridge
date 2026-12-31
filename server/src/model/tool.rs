@@ -53,6 +53,24 @@ pub struct ToolImageReference {
     pub blob_id: String,
     pub mime_type: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional: Vec<ToolImageBlob>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolImageBlob {
+    pub blob_id: String,
+    pub mime_type: String,
+}
+
+impl ToolImageReference {
+    pub fn blobs(&self) -> impl Iterator<Item = (&str, &str)> {
+        std::iter::once((self.blob_id.as_str(), self.mime_type.as_str())).chain(
+            self.additional
+                .iter()
+                .map(|item| (item.blob_id.as_str(), item.mime_type.as_str())),
+        )
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

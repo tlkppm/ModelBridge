@@ -239,7 +239,7 @@ impl RunEngine {
                 "starting model call"
             );
             let mut history = history;
-            if let Err(error) = hydrate_tool_images(&self.store, &mut history).await {
+            if let Err(error) = self.store.hydrate_tool_images(&mut history).await {
                 return (RunOutcome::Failed(error.into()), usage);
             }
             // The usage anchor counts persisted messages only; a transient
@@ -976,40 +976,6 @@ impl RunEngine {
         }
         Ok((checkpoint, compaction_usage))
     }
-}
-
-async fn hydrate_tool_images(
-    store: &Store,
-    messages: &mut [crate::model::ProjectedMessage],
-) -> crate::Result<()> {
-    use crate::{
-        model::{ContentPart, ProjectedContent},
-        store::BlobId,
-        Error,
-    };
-
-    for message in messages {
-        let ProjectedContent::ToolResult(result) = &mut message.content else {
-            continue;
-        };
-        let Some(image) = &result.image else {
-            continue;
-        };
-        let id = BlobId::from_base64(&image.blob_id)?;
-        let data = store.get_blob(&id).await?.ok_or_else(|| {
-            Error::Protocol(format!("Read image Blob is missing: {}", image.blob_id))
-        })?;
-        result.provider_parts = vec![
-            ContentPart::Text {
-                text: result.content.clone(),
-            },
-            ContentPart::Image {
-                mime_type: image.mime_type.clone(),
-                data,
-            },
-        ];
-    }
-    Ok(())
 }
 
 fn context_usage_snapshot(tokens: u64) -> Usage {

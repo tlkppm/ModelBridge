@@ -794,9 +794,29 @@ pub mod inference_content_part {
 }
 
 #[derive(Clone, PartialEq, Message)]
+pub struct InferenceProviderOptions {
+    #[prost(message, optional, tag = "2")]
+    pub cursor: Option<InferenceCursorOptions>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct InferenceCursorOptions {
+    #[prost(string, optional, tag = "1")]
+    pub image_description: Option<String>,
+    #[prost(btree_map = "int32, string", tag = "2")]
+    pub image_descriptions: BTreeMap<i32, String>,
+    #[prost(string, optional, tag = "3")]
+    pub image_content_sha256: Option<String>,
+    #[prost(bool, optional, tag = "4")]
+    pub tool_call_refused: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Message)]
 pub struct InferenceTextPart {
     #[prost(string, tag = "1")]
     pub text: String,
+    #[prost(message, optional, tag = "2")]
+    pub provider_options: Option<InferenceProviderOptions>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -805,6 +825,8 @@ pub struct InferenceImagePart {
     pub data: String,
     #[prost(string, optional, tag = "2")]
     pub mime_type: Option<String>,
+    #[prost(message, optional, tag = "3")]
+    pub provider_options: Option<InferenceProviderOptions>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -815,6 +837,8 @@ pub struct InferenceFilePart {
     pub media_type: String,
     #[prost(string, optional, tag = "3")]
     pub filename: Option<String>,
+    #[prost(message, optional, tag = "4")]
+    pub provider_options: Option<InferenceProviderOptions>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -835,6 +859,8 @@ pub struct InferenceToolResultPart {
     pub is_error: bool,
     #[prost(message, repeated, tag = "5")]
     pub experimental_content: Vec<InferenceContentPart>,
+    #[prost(message, optional, tag = "6")]
+    pub provider_options: Option<InferenceProviderOptions>,
     #[prost(bool, optional, tag = "7")]
     pub cursor_tool_call_is_error: Option<bool>,
 }

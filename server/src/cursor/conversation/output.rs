@@ -303,11 +303,8 @@ impl ConversationOutput {
                         if self.context.compacting {
                             self.handle.emit(&events::summary_delta(delta))?;
                         } else {
-                            presentation.text_delta(&delta);
-                            self.emit_model_event(
-                                crate::provider::ModelEvent::TextDelta(delta),
-                                "",
-                            )?;
+                            let message_id = presentation.text_delta(&delta);
+                            self.handle.emit(&events::text_delta(delta, message_id))?;
                         }
                     }
                     RunEvent::ThinkingStart => {}
@@ -761,13 +758,14 @@ impl ConversationOutput {
         if interrupted_tool_calls.contains(&completion.result().call_id) {
             return Ok(None);
         }
-        if let Some(image) = completion.take_read_image() {
+        if let Some(image) = completion.resolve_read_image(&self.blob_sync).await? {
             let blob_id = tokio::select! {
                 _ = self.superseded.cancelled() => return Err(Error::Cancelled),
                 result = self.blob_sync.persist(&image.data, &[]) => result?,
             };
             completion.persist_read_image(&blob_id, &image)?;
         }
+        completion.persist_mcp_images(&self.store).await?;
         if let Some(image) = completion.take_generated_image() {
             let blob_id = self.store.put_blob(&image.data, &[]).await?;
             completion.persist_generated_image(&blob_id, &image)?;

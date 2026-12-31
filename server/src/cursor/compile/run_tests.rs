@@ -1,4 +1,11 @@
 use super::*;
+use crate::model::{project_messages, ProjectedContent};
+use pb::{
+    conversation_history_assistant_content::Content as AssistantPart,
+    conversation_history_message::Message as Entry,
+    conversation_history_tool_result_content::Content as ToolPart,
+    conversation_history_user_content::Content as UserPart,
+};
 
 fn request(text: &str, message_id: &str, subagent: Option<&str>) -> pb::AgentRunRequest {
     pb::AgentRunRequest {
@@ -145,4 +152,265 @@ fn mutable_checkpoint_maps_do_not_change_subagent_input_identity() {
         project(&first).unwrap().input_id,
         project(&retry).unwrap().input_id
     );
+}
+
+fn history(entries: impl IntoIterator<Item = Entry>) -> pb::ConversationHistory {
+    pb::ConversationHistory {
+        messages: entries
+            .into_iter()
+            .map(|message| pb::ConversationHistoryMessage {
+                message: Some(message),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn user_entry(text: &str) -> Entry {
+    Entry::User(pb::ConversationHistoryUserMessage {
+        content: vec![pb::ConversationHistoryUserContent {
+            content: Some(UserPart::Text(pb::ConversationHistoryTextContent {
+                text: text.into(),
+            })),
+        }],
+    })
+}
+
+fn assistant_entry(calls: &[(&str, &str)]) -> Entry {
+    Entry::Assistant(pb::ConversationHistoryAssistantMessage {
+        content: calls
+            .iter()
+            .map(|&(id, args)| pb::ConversationHistoryAssistantContent {
+                content: Some(AssistantPart::ToolCall(pb::ConversationHistoryToolCall {
+                    tool_call_id: id.into(),
+                    tool_name: "Read".into(),
+                    args_json: args.into(),
+                })),
+            })
+            .collect(),
+    })
+}
+
+fn tool_entry(id: &str, name: &str, parts: Vec<ToolPart>) -> Entry {
+    Entry::Tool(pb::ConversationHistoryToolMessage {
+        tool_call_id: id.into(),
+        tool_name: name.into(),
+        content: parts
+            .into_iter()
+            .map(|content| pb::ConversationHistoryToolResultContent {
+                content: Some(content),
+            })
+            .collect(),
+        ..Default::default()
+    })
+}
+
+fn tool_text(text: &str) -> ToolPart {
+    ToolPart::Text(pb::ConversationHistoryTextContent { text: text.into() })
+}
+
+fn image(data: &str) -> pb::ConversationHistoryImageContent {
+    pb::ConversationHistoryImageContent {
+        data: data.into(),
+        mime_type: None,
+    }
+}
+
+#[test]
+fn history_uses_the_longest_boundary_overlap_and_preserves_a_repeated_follow_up() {
+    let primary = history(["old", "a", "b", "a"].map(user_entry));
+    let trailing = history(["a", "b", "a", "a", "new"].map(user_entry));
+    let mut base = Vec::new();
+    assert_eq!(
+        history::merge(&mut base, Some(&primary), Some(&trailing)).unwrap(),
+        (4, 2)
+    );
+    assert_eq!(base.len(), 6);
+    assert_eq!(base[3].content, base[4].content);
+    assert_ne!(base[3].message_id, base[4].message_id);
+    let saved = base.clone();
+    let other = history([user_entry("ignored")]);
+    assert_eq!(
+        history::merge(&mut base, Some(&other), Some(&trailing)).unwrap(),
+        (0, 0)
+    );
+    assert_eq!(base, saved);
+}
+
+#[test]
+fn history_pairs_parallel_calls_across_the_overlap_and_replays_native_images() {
+    let first_result = tool_entry("second", "Read", vec![tool_text("done")]);
+    let primary = history([
+        Entry::User(pb::ConversationHistoryUserMessage {
+            content: vec![pb::ConversationHistoryUserContent {
+                content: Some(UserPart::Image(image("R0lGODlh"))),
+            }],
+        }),
+        assistant_entry(&[("missing", "{}"), ("first", "{}"), ("second", "{}")]),
+        first_result.clone(),
+    ]);
+    let trailing = history([
+        first_result,
+        tool_entry(
+            "first",
+            "Read",
+            vec![
+                ToolPart::Image(image("data:image/gif;base64,R0lGODlh")),
+                tool_text("caption"),
+                ToolPart::Image(image("invalid!")),
+            ],
+        ),
+        user_entry("continue"),
+    ]);
+    let mut request = request("next", "message", None);
+    let Some(pb::conversation_action::Action::UserMessageAction(action)) =
+        request.action.as_mut().unwrap().action.as_mut()
+    else {
+        panic!("expected a user action")
+    };
+    action.conversation_history = Some(primary);
+    action.trailing_conversation_history = Some(trailing);
+    let (primary, trailing) = history::sources(&request);
+    let mut base = Vec::new();
+    assert_eq!(
+        history::merge(&mut base, primary, trailing).unwrap(),
+        (3, 2)
+    );
+    assert!(project(&request).unwrap().starts_turn);
+    assert!(base
+        .iter()
+        .all(|message| message.runtime_event_id.is_none()));
+    let projected = project_messages(&base).unwrap();
+    assert_eq!(projected.len(), 5);
+    let gif = ContentPart::Image {
+        mime_type: "image/gif".into(),
+        data: b"GIF89a".to_vec(),
+    };
+    assert_eq!(
+        projected[0].content,
+        ProjectedContent::Parts(vec![gif.clone()])
+    );
+    let ProjectedContent::Assistant { calls, .. } = &projected[1].content else {
+        panic!("expected a completed assistant round")
+    };
+    assert_eq!(calls.len(), 2);
+    assert_eq!((calls[0].index, calls[0].call_id.as_str()), (0, "first"));
+    assert_eq!((calls[1].index, calls[1].call_id.as_str()), (1, "second"));
+    assert!(
+        matches!(&projected[2].content, ProjectedContent::ToolResult(result) if result.call_id == "second")
+    );
+    let ProjectedContent::ToolResult(result) = &projected[3].content else {
+        panic!("expected a replayed image result")
+    };
+    assert_eq!(result.call_id, "first");
+    assert_eq!(
+        result.provider_parts,
+        vec![
+            gif,
+            ContentPart::Text {
+                text: "caption".into()
+            },
+            ContentPart::Text {
+                text: "[Historical image unavailable]".into()
+            },
+        ]
+    );
+    let saved = base.clone();
+    assert_eq!(
+        history::merge(&mut base, primary, trailing).unwrap(),
+        (0, 0)
+    );
+    assert_eq!(base, saved);
+}
+
+#[test]
+fn mismatches_do_not_consume_calls_and_orphan_images_remain_replay_only() {
+    let valid = tool_entry("call", "Read", vec![tool_text("valid")]);
+    let primary = history([
+        assistant_entry(&[("call", "{}"), ("invalid", "[]"), ("pending", "{}")]),
+        tool_entry("call", "Other", vec![ToolPart::Image(image("R0lGODlh"))]),
+        valid.clone(),
+        valid,
+        tool_entry("invalid", "Read", vec![tool_text("unpaired")]),
+        tool_entry("call", "Other", vec![tool_text("later mismatch")]),
+    ]);
+    let mut base = Vec::new();
+    assert_eq!(
+        history::merge(&mut base, Some(&primary), None).unwrap(),
+        (5, 0)
+    );
+    let projected = project_messages(&base).unwrap();
+    assert!(
+        matches!(&projected[0].content, ProjectedContent::Assistant { calls, .. } if calls.len() == 1 && calls[0].call_id == "call")
+    );
+    assert!(
+        matches!(&projected[1].content, ProjectedContent::ToolResult(result) if result.content == "valid")
+    );
+    assert!(projected[2..]
+        .iter()
+        .all(|message| message.role == Role::User));
+    let marker = ContentPart::Text {
+        text: "[Historical tool result]".into(),
+    };
+    assert_eq!(
+        projected[2].content,
+        ProjectedContent::Parts(vec![
+            marker.clone(),
+            ContentPart::Image {
+                mime_type: "image/gif".into(),
+                data: b"GIF89a".to_vec(),
+            }
+        ])
+    );
+    assert_eq!(
+        projected[3].content,
+        ProjectedContent::Parts(vec![
+            marker.clone(),
+            ContentPart::Text {
+                text: "unpaired".into()
+            }
+        ])
+    );
+    assert_eq!(
+        projected[4].content,
+        ProjectedContent::Parts(vec![
+            marker,
+            ContentPart::Text {
+                text: "later mismatch".into()
+            }
+        ])
+    );
+    assert_eq!(
+        history::merge(&mut base, None, Some(&primary)).unwrap(),
+        (0, 0)
+    );
+}
+
+#[test]
+fn trailing_orphan_results_replay_once_after_an_existing_checkpoint() {
+    let mut base = vec![CanonicalMessage::text(
+        "root",
+        Role::User,
+        Origin::User,
+        "existing",
+    )];
+    let ignored = history([user_entry("superseded")]);
+    let trailing = history([
+        user_entry("existing"),
+        tool_entry("orphan", "Read", vec![tool_text("earlier result")]),
+    ]);
+    assert_eq!(
+        history::merge(&mut base, Some(&ignored), Some(&trailing)).unwrap(),
+        (0, 1)
+    );
+    assert_eq!(base[0].message_id, "root");
+    assert_eq!(base[1].origin, Origin::User);
+    assert_eq!(base[1].role, Role::User);
+    assert!(base[1].runtime_event_id.is_none());
+    let saved = base.clone();
+    assert_eq!(
+        history::merge(&mut base, None, Some(&trailing)).unwrap(),
+        (0, 0)
+    );
+    assert_eq!(base, saved);
 }

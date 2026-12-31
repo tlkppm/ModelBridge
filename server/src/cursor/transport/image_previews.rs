@@ -60,21 +60,60 @@ fn saved_path(result: &ToolResultContent) -> Option<String> {
     if result.is_error || !is_generate_image(&result.name) {
         return None;
     }
-    let path = result
-        .image
-        .as_ref()
-        .map(|image| image.path.as_str())
+    if let Some(image) = &result.image {
+        if let Some(path) = preview_path(&image.path) {
+            return Some(path);
+        }
+    }
+    saved_result_path(&result.content).or_else(|| {
+        result.provider_parts.iter().find_map(|part| match part {
+            ContentPart::Text { text } => saved_result_path(text),
+            ContentPart::Image { .. } => None,
+        })
+    })
+}
+
+fn saved_result_path(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.starts_with('{') {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let result = value.get("result").unwrap_or(&value);
+        if [&value, result].into_iter().any(|item| {
+            item.get("error").is_some_and(|error| !error.is_null())
+                || item.get("isError").and_then(|flag| flag.as_bool()) == Some(true)
+        }) {
+            return None;
+        }
+        let success = match result.get("case").and_then(|case| case.as_str()) {
+            Some("success") => result.get("value")?,
+            Some(_) => return None,
+            None => result.get("success").unwrap_or(result),
+        };
+        return preview_path(
+            success
+                .get("filePath")
+                .or_else(|| success.get("file_path"))?
+                .as_str()?,
+        );
+    }
+    let mut lines = text.lines();
+    let first = lines.next()?;
+    let path = first
+        .strip_prefix("Successfully generated image at: ")
         .or_else(|| {
-            let mut lines = result.content.lines();
-            match lines.next()? {
-                "Successfully generated image. Display it in your response using:" => lines
-                    .next()?
-                    .strip_prefix("<img src=\"")?
-                    .split_once('"')
-                    .map(|(src, _)| src),
-                first => first.strip_prefix("Successfully generated image at: "),
+            if !first.starts_with("Successfully generated image.") {
+                return None;
             }
+            lines
+                .next()?
+                .strip_prefix("<img src=\"")?
+                .split_once('"')
+                .map(|(src, _)| src)
         })?;
+    preview_path(path)
+}
+
+fn preview_path(path: &str) -> Option<String> {
     let path = path.trim().replace('\\', "/");
     let rooted = path.starts_with('/')
         || (path.as_bytes().first()?.is_ascii_alphabetic() && path.get(1..3) == Some(":/"));
@@ -127,12 +166,26 @@ fn pending_images(history: &mut [ProjectedMessage], send_message: bool) -> Vec<S
             ProjectedContent::Assistant { text, calls, .. } if !images.is_empty() => {
                 images.retain(|(_, path)| !includes_image(text, path));
                 for call in calls.iter().filter(|call| call.name == "SendMessage") {
-                    if let Some(message) = call
-                        .arguments
-                        .get("message")
-                        .and_then(|value| value.as_str())
+                    let message = &call.arguments;
+                    for text in [
+                        "/message",
+                        "/text/content",
+                        "/message/text/content",
+                        "/message/value/content",
+                    ]
+                    .into_iter()
+                    .filter_map(|path| message.pointer(path)?.as_str())
                     {
-                        images.retain(|(_, path)| !includes_image(message, path));
+                        images.retain(|(_, path)| !includes_image(text, path));
+                    }
+                    for field in [
+                        "/attachment/url",
+                        "/message/attachment/url",
+                        "/message/value/url",
+                    ] {
+                        if let Some(url) = message.pointer(field).and_then(|url| url.as_str()) {
+                            images.retain(|(_, path)| !same_target(url, path));
+                        }
                     }
                 }
             }
@@ -147,6 +200,12 @@ fn pending_images(history: &mut [ProjectedMessage], send_message: bool) -> Vec<S
         }
     }
     images.into_iter().map(|(_, path)| path).collect()
+}
+
+fn same_target(url: &str, path: &str) -> bool {
+    let normalized = url.trim().replace('\\', "/").replace("%20", " ");
+    normalized == path
+        || normalized.strip_prefix("file:///") == Some(path.strip_prefix('/').unwrap_or(path))
 }
 
 fn includes_image(text: &str, path: &str) -> bool {
@@ -303,6 +362,60 @@ mod tests {
             },
         };
         assert!(pending_images(&mut [artifact, sent], true).is_empty());
+    }
+
+    #[test]
+    fn structured_image_results_require_success_and_a_safe_destination() {
+        for value in [
+            serde_json::json!({"result":{"case":"success","value":{"filePath":"/work/assets/a.png"}}}),
+            serde_json::json!({"success":{"file_path":"/work/assets/a.png"}}),
+        ] {
+            assert_eq!(
+                saved_result_path(&value.to_string()).as_deref(),
+                Some("/work/assets/a.png")
+            );
+        }
+        for value in [
+            serde_json::json!({"result":{"case":"error","value":{"filePath":"/work/assets/a.png"}}}),
+            serde_json::json!({"error":"failed", "result":{"filePath":"/work/assets/a.png"}}),
+            serde_json::json!({"filePath":"https://example.invalid/assets/a.png"}),
+        ] {
+            assert_eq!(saved_result_path(&value.to_string()), None);
+        }
+        assert_eq!(
+            saved_result_path("failed\n<img src=\"/work/assets/a.png\">"),
+            None
+        );
+    }
+
+    #[test]
+    fn native_send_message_only_removes_the_matching_preview() {
+        for arguments in [
+            serde_json::json!({"message":{"case":"text","value":{"content":"![image](</work/assets/a 1.png>)"}}}),
+            serde_json::json!({"attachment":{"url":"file:///work/assets/a%201.png"}}),
+        ] {
+            let sent = ProjectedMessage {
+                message_id: "sent".into(),
+                role: Role::Assistant,
+                content: ProjectedContent::Assistant {
+                    text: String::new(),
+                    thinking: String::new(),
+                    replay_state: None,
+                    calls: vec![crate::model::ToolCallContent {
+                        index: 0,
+                        name: "SendMessage".into(),
+                        call_id: "show".into(),
+                        arguments,
+                    }],
+                },
+            };
+            let mut history = [
+                generated("/work/assets/a 1.png"),
+                generated("/work/assets/b.png"),
+                sent,
+            ];
+            assert_eq!(pending_images(&mut history, true), ["/work/assets/b.png"]);
+        }
     }
 
     #[test]

@@ -49,7 +49,10 @@ fn estimate_message_tokens(message: &ProjectedMessage) -> u64 {
                         .image
                         .as_ref()
                         .map(|image| {
-                            TOKENS_PER_IMAGE.saturating_add(estimate_text_tokens(&image.mime_type))
+                            image.blobs().fold(0_u64, |sum, (_, mime)| {
+                                sum.saturating_add(TOKENS_PER_IMAGE)
+                                    .saturating_add(estimate_text_tokens(mime))
+                            })
                         })
                         .unwrap_or_default(),
                 )

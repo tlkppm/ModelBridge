@@ -19,6 +19,16 @@ pub fn stable_messages(
     messages: &[CanonicalMessage],
     model: &str,
 ) -> Result<Vec<Vec<u8>>> {
+    projected_roots(instructions, messages)?
+        .iter()
+        .map(|message| encode_root(message, model))
+        .collect()
+}
+
+pub(crate) fn projected_roots(
+    instructions: &str,
+    messages: &[CanonicalMessage],
+) -> Result<Vec<ProjectedMessage>> {
     let mut projected = project_messages(messages)?;
     if !instructions.is_empty() {
         projected.insert(
@@ -32,10 +42,11 @@ pub fn stable_messages(
             },
         );
     }
-    projected
-        .iter()
-        .map(|message| serde_json::to_vec(&wire_message(message, model, None)?).map_err(Into::into))
-        .collect::<std::result::Result<_, _>>()
+    Ok(projected)
+}
+
+pub(crate) fn encode_root(message: &ProjectedMessage, model: &str) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&wire_message(message, model, None)?)?)
 }
 
 pub fn staged_tool_round(
@@ -239,14 +250,30 @@ fn wire_content(content: &ProjectedContent, model: &str) -> Result<Value> {
             }));
             Value::Array(parts)
         }
-        ProjectedContent::ToolResult(result) => json!([{
-            "type": "tool-result",
-            "toolCallId": result.call_id,
-            "toolName": result.name,
-            "result": result.content,
-            "experimental_content": [{"type":"text", "text":result.content}],
-            "isError": result.is_error,
-        }]),
+        ProjectedContent::ToolResult(result) => {
+            let parts = if result.provider_parts.is_empty() {
+                vec![json!({"type":"text", "text":result.content})]
+            } else {
+                result
+                    .provider_parts
+                    .iter()
+                    .map(|part| match part {
+                        ContentPart::Text { text } => json!({"type":"text", "text":text}),
+                        ContentPart::Image { mime_type, data } => json!({
+                            "type":"image", "data":STANDARD.encode(data), "mimeType":mime_type,
+                        }),
+                    })
+                    .collect()
+            };
+            json!([{
+                "type": "tool-result",
+                "toolCallId": result.call_id,
+                "toolName": result.name,
+                "result": result.content,
+                "experimental_content": parts,
+                "isError": result.is_error,
+            }])
+        }
     })
 }
 

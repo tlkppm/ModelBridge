@@ -16,10 +16,7 @@ pub fn response_event(
 ) -> Result<Option<pb::AgentServerMessage>> {
     use pb::interaction_update::Message;
     let message = match event {
-        ModelEvent::TextDelta(text) => Message::TextDelta(pb::TextDeltaUpdate {
-            text: text.clone(),
-            is_server_notice: false,
-        }),
+        ModelEvent::TextDelta(text) => return Ok(Some(text_delta(text.clone(), ""))),
         ModelEvent::ThinkingDelta(text) => Message::ThinkingDelta(pb::ThinkingDeltaUpdate {
             text: text.clone(),
             thinking_style: Some(pb::ThinkingStyle::Default as i32),
@@ -49,6 +46,16 @@ pub fn response_event(
         | ModelEvent::Done(_) => return Ok(None),
     };
     Ok(Some(server_interaction(message)))
+}
+
+pub fn text_delta(text: String, message_id: &str) -> pb::AgentServerMessage {
+    server_interaction(pb::interaction_update::Message::TextDelta(
+        pb::TextDeltaUpdate {
+            text,
+            is_server_notice: false,
+            message_id: (!message_id.is_empty()).then(|| message_id.to_owned()),
+        },
+    ))
 }
 
 pub fn thinking_completed(elapsed: Duration) -> pb::AgentServerMessage {

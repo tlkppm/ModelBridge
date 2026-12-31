@@ -21,11 +21,12 @@ use cursor_server::{
     },
     cursor::{TransportCommand, TransportRegistry},
     model::{
-        MessageContent, ModelConfigInput, ModelType, ProjectedContent, ToolCall,
-        OPENAI_CHAT_ENDPOINT,
+        ContentPart, MessageContent, ModelConfigInput, ModelType, ProjectedContent, ToolCall,
+        ToolResultContent, OPENAI_CHAT_ENDPOINT,
     },
     provider::{FinishReason, ModelEvent},
     run::consume_model_cycle,
+    store::BlobId,
 };
 use prost::Message;
 use serde_json::json;
@@ -1190,10 +1191,7 @@ async fn provider_tool_use_waits_for_client_result_then_calls_provider_again() {
     assert_eq!(tool_calls[0].call_id, "call-1");
 }
 
-#[tokio::test]
-async fn read_image_thumbnails_have_client_data_before_completion_and_reuse_repeated_reads() {
-    let (_dir, store) = fixtures::temp_store().await;
-    let provider = fake_provider::FakeProvider::default();
+fn large_test_png() -> Vec<u8> {
     let mut large = Vec::new();
     let mut seed = 42_u32;
     image::RgbaImage::from_fn(128, 128, |_, _| {
@@ -1206,7 +1204,14 @@ async fn read_image_thumbnails_have_client_data_before_completion_and_reuse_repe
     )
     .unwrap();
     assert!(large.len() > 32 * 1024);
-    let images = [large, sample_test_png(65, 43, 21)];
+    large
+}
+
+#[tokio::test]
+async fn read_image_thumbnails_have_client_data_before_completion_and_reuse_repeated_reads() {
+    let (_dir, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    let images = [large_test_png(), sample_test_png(65, 43, 21)];
     for (index, name) in ["home", "model", "./home"].iter().enumerate() {
         let mut events = tool_call_response(&format!("read-{index}"));
         if let ModelEvent::ToolCallArgumentsDelta { delta, .. } = &mut events[2] {
@@ -1330,6 +1335,373 @@ async fn read_image_thumbnails_have_client_data_before_completion_and_reuse_repe
     assert_eq!(text, "![home](/tmp/home.png)\n\n![model](/tmp/model.png)");
     assert_eq!(provider.requests().len(), 4);
     registry.shutdown().await;
+}
+
+async fn run_image_tool(
+    name: &str,
+    arguments: serde_json::Value,
+    reply: pb::exec_client_message::Message,
+    expected_get: Option<(&[u8], Option<&[u8]>)>,
+) -> (pb::tool_call::Tool, ToolResultContent) {
+    use pb::{agent_server_message::Message as Server, kv_server_message::Message as Kv};
+    let (_dir, store) = fixtures::temp_store().await;
+    if let Some((cached, _)) = expected_get {
+        store.put_blob(cached, &[]).await.unwrap();
+    }
+    let provider = fake_provider::FakeProvider::default();
+    let mut events = tool_call_response("image-call");
+    events[1] = ModelEvent::ToolCallStart {
+        index: 0,
+        call_id: "image-call".into(),
+        name: name.into(),
+    };
+    events[2] = ModelEvent::ToolCallArgumentsDelta {
+        index: 0,
+        delta: arguments.to_string(),
+    };
+    provider.push(events);
+    provider.push(text_events("done"));
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(provider.clone()),
+        PromptCompiler::new(PromptAssets::embedded().unwrap()),
+    );
+    let handle = registry.get_or_create("tool-request").await.unwrap();
+    let mut output = handle.subscribe();
+    let mut request = client_run();
+    if let Some(pb::agent_client_message::Message::RunRequest(run)) = &mut request.message {
+        run.mcp_tools = Some(pb::McpTools {
+            mcp_tools: vec![pb::McpToolDefinition {
+                name: "fixture_images".into(),
+                provider_identifier: "fixture".into(),
+                tool_name: "images".into(),
+                input_schema_json: Some(json!({"type":"object"}).to_string()),
+                ..Default::default()
+            }],
+        });
+    }
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(request),
+        })
+        .await
+        .unwrap();
+    let mut reply = Some(reply);
+    let mut expected_get = expected_get;
+    let mut completed = None;
+    let mut seqno = 1;
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        if flags & connect::END_STREAM_FLAG != 0 {
+            assert_eq!(payload.as_ref(), b"{}");
+            break;
+        }
+        let message = match pb::AgentServerMessage::decode(payload).unwrap().message {
+            Some(Server::KvServerMessage(kv)) => match kv.message.unwrap() {
+                Kv::SetBlobArgs(_) => kv_ack(kv.id),
+                Kv::GetBlobArgs(get) => {
+                    let (cached, response) = expected_get.take().expect("unexpected blob request");
+                    assert_eq!(get.blob_id, BlobId::digest(cached).as_bytes().as_slice());
+                    pb::AgentClientMessage {
+                        message: Some(pb::agent_client_message::Message::KvClientMessage(
+                            pb::KvClientMessage {
+                                id: kv.id,
+                                message: Some(pb::kv_client_message::Message::GetBlobResult(
+                                    pb::GetBlobResult {
+                                        blob_data: response.map(<[u8]>::to_vec),
+                                        error: None,
+                                    },
+                                )),
+                            },
+                        )),
+                    }
+                }
+            },
+            Some(Server::ExecServerMessage(exec)) => pb::AgentClientMessage {
+                message: Some(pb::agent_client_message::Message::ExecClientMessage(
+                    pb::ExecClientMessage {
+                        id: exec.id,
+                        message: Some(reply.take().expect("unexpected extra tool call")),
+                        ..Default::default()
+                    },
+                )),
+            },
+            Some(Server::InteractionUpdate(update)) => {
+                if let Some(pb::interaction_update::Message::ToolCallCompleted(done)) =
+                    update.message
+                {
+                    completed = done.tool_call.and_then(|call| call.tool);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        handle
+            .command(TransportCommand::Append {
+                seqno,
+                message: Box::new(message),
+            })
+            .await
+            .unwrap();
+        seqno += 1;
+    }
+    registry.shutdown().await;
+    assert!(reply.is_none() && expected_get.is_none());
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let tool_result = requests[1]
+        .history
+        .iter()
+        .find_map(|message| match &message.content {
+            ProjectedContent::ToolResult(result) => Some(result.clone()),
+            _ => None,
+        })
+        .expect("tool result in next provider request");
+    (completed.expect("tool completed"), tool_result)
+}
+
+#[tokio::test]
+async fn mcp_images_preserve_valid_bytes_and_order_only_on_success() {
+    use pb::mcp_tool_result_content_item::Content;
+    let png = large_test_png();
+    let jpeg = sample_test_jpeg(8, 16, 32);
+    let image = |data: &[u8]| pb::McpToolResultContentItem {
+        content: Some(Content::Image(pb::McpImageContent {
+            data: data.to_vec(),
+            mime_type: "image/png".into(),
+        })),
+    };
+    let items = vec![
+        image(&png),
+        pb::McpToolResultContentItem {
+            content: Some(Content::Text(pb::McpTextContent {
+                text: "caption".into(),
+                output_location: None,
+            })),
+        },
+        image(b"not an image"),
+        image(&jpeg),
+    ];
+    for is_error in [false, true] {
+        let reply = pb::exec_client_message::Message::McpResult(pb::McpResult {
+            result: Some(pb::mcp_result::Result::Success(pb::McpSuccess {
+                content: items.clone(),
+                is_error,
+                structured_content: None,
+            })),
+        });
+        let (tool, result) = run_image_tool("fixture_images", json!({}), reply, None).await;
+        let pb::tool_call::Tool::McpToolCall(call) = tool else {
+            panic!("expected MCP tool")
+        };
+        let Some(pb::mcp_tool_result::Result::Success(success)) =
+            call.result.and_then(|result| result.result)
+        else {
+            panic!("expected MCP result")
+        };
+        assert_eq!(success.content, items);
+        assert_eq!(result.is_error, is_error);
+        assert!(result.content.contains("caption"));
+        if is_error {
+            assert!(result.image.is_none());
+            assert!(result.provider_parts.is_empty());
+            continue;
+        }
+        let reference = result.image.unwrap();
+        assert_eq!(reference.blob_id, BlobId::digest(&png).to_base64());
+        assert_eq!(reference.additional.len(), 1);
+        assert_eq!(
+            reference.additional[0].blob_id,
+            BlobId::digest(&jpeg).to_base64()
+        );
+        assert_eq!(
+            result.provider_parts,
+            [
+                ContentPart::Text {
+                    text: result.content
+                },
+                ContentPart::Image {
+                    mime_type: "image/png".into(),
+                    data: png.clone()
+                },
+                ContentPart::Image {
+                    mime_type: "image/jpeg".into(),
+                    data: jpeg.clone()
+                },
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn mcp_resource_keeps_large_images_but_truncates_other_binary_data() {
+    use pb::read_mcp_resource_success::Content;
+    let png = large_test_png();
+    for data in [png.clone(), vec![0; png.len()]] {
+        let reply = pb::exec_client_message::Message::ReadMcpResourceExecResult(
+            pb::ReadMcpResourceExecResult {
+                result: Some(pb::read_mcp_resource_exec_result::Result::Success(
+                    pb::ReadMcpResourceSuccess {
+                        mime_type: Some("image/png".into()),
+                        content: Some(Content::Blob(data.clone())),
+                        ..Default::default()
+                    },
+                )),
+            },
+        );
+        let (tool, result) = run_image_tool(
+            "FetchMcpResource",
+            json!({"server":"fixture","uri":"mcp://fixture/item"}),
+            reply,
+            None,
+        )
+        .await;
+        let pb::tool_call::Tool::ReadMcpResourceToolCall(call) = tool else {
+            panic!("expected MCP resource")
+        };
+        let Some(pb::read_mcp_resource_exec_result::Result::Success(success)) =
+            call.result.and_then(|result| result.result)
+        else {
+            panic!("expected resource result")
+        };
+        if data == png {
+            assert_eq!(success.content, Some(Content::Blob(data)));
+            assert!(
+                matches!(result.provider_parts.as_slice(), [ContentPart::Text { .. }, ContentPart::Image { mime_type, data }] if mime_type == "image/png" && data == &png)
+            );
+        } else {
+            assert!(
+                matches!(success.content, Some(Content::Text(text)) if text.contains("truncated"))
+            );
+            assert!(result.image.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn read_blob_only_requires_verified_client_data_even_when_cached() {
+    let data = sample_test_png(22, 33, 44);
+    let id = BlobId::digest(&data);
+    for response in [Some(data.as_slice()), None, Some(b"wrong".as_slice())] {
+        let reply = pb::exec_client_message::Message::ReadResult(pb::ReadResult {
+            result: Some(pb::read_result::Result::Success(pb::ReadSuccess {
+                output_blob_id: Some(id.as_bytes().to_vec()),
+                ..Default::default()
+            })),
+        });
+        let (tool, result) = run_image_tool(
+            "Read",
+            json!({"path":"diagram.PNG"}),
+            reply,
+            Some((&data, response)),
+        )
+        .await;
+        let pb::tool_call::Tool::ReadToolCall(read) = tool else {
+            panic!("expected Read")
+        };
+        let Some(pb::read_tool_result::Result::Success(success)) =
+            read.result.and_then(|result| result.result)
+        else {
+            panic!("expected successful Read")
+        };
+        assert!(!success.is_empty);
+        if response == Some(data.as_slice()) {
+            assert_eq!(
+                success.output,
+                Some(pb::read_tool_success::Output::DataBlobId(
+                    id.as_bytes().to_vec()
+                ))
+            );
+            assert_eq!(result.image.unwrap().path, "diagram.PNG");
+            assert!(
+                matches!(result.provider_parts.as_slice(), [ContentPart::Text { .. }, ContentPart::Image { mime_type, data: bytes }] if mime_type == "image/png" && bytes == &data)
+            );
+        } else {
+            assert!(result.image.is_none());
+            assert!(result.content.contains("not available"));
+            assert_eq!(
+                success.output,
+                Some(pb::read_tool_success::Output::Content(result.content))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn redacted_and_partial_reads_never_expose_binary_data_or_blob_ids() {
+    use pb::exec_client_message::Message;
+    let data = sample_test_png(11, 22, 33);
+    let runtime = CursorToolRuntime::default();
+    for (redacted_message, redacted, truncated, range_applied) in [
+        (true, None, false, false),
+        (false, Some(true), false, false),
+        (false, None, true, false),
+        (false, Some(false), false, true),
+    ] {
+        for output in [
+            None,
+            Some(pb::read_success::Output::Data(data.clone())),
+            Some(pb::read_success::Output::Content("filtered".into())),
+        ] {
+            let success = pb::ReadSuccess {
+                path: "diagram.png".into(),
+                redacted,
+                truncated,
+                range_applied,
+                output_blob_id: Some(BlobId::digest(&data).as_bytes().to_vec()),
+                output: output.clone(),
+                ..Default::default()
+            };
+            let read = pb::ReadResult {
+                result: Some(pb::read_result::Result::Success(success)),
+            };
+            let event = codec::client_event(
+                &pb::ExecClientMessage {
+                    id: runtime
+                        .reserve_exec(&call("read", "Read"), &exec_context())
+                        .await
+                        .unwrap(),
+                    message: Some(if redacted_message {
+                        Message::RedactedReadResult(read)
+                    } else {
+                        Message::ReadResult(read)
+                    }),
+                    ..Default::default()
+                },
+                &runtime,
+            )
+            .await
+            .unwrap();
+            let codec::ClientExecEvent::Completed(completion) = event else {
+                panic!("expected completed read")
+            };
+            assert!(!completion.result().content.starts_with("Read image file:"));
+            let Some(pb::tool_call::Tool::ReadToolCall(call)) = &completion.tool_call().tool else {
+                panic!("expected Read")
+            };
+            let Some(pb::read_tool_result::Result::Success(success)) = call
+                .result
+                .as_ref()
+                .and_then(|result| result.result.as_ref())
+            else {
+                panic!("expected successful Read")
+            };
+            assert_eq!(success.exceeded_limit, truncated);
+            if let Some(pb::read_success::Output::Content(text)) = output {
+                assert_eq!(
+                    success.output,
+                    Some(pb::read_tool_success::Output::Content(text))
+                );
+            } else {
+                assert!(success.output.is_none());
+            }
+        }
+    }
 }
 
 fn tool_call_response(call_id: &str) -> Vec<ModelEvent> {

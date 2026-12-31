@@ -1,5 +1,6 @@
 //! Builds, publishes, and restores Cursor Conversation checkpoints.
 
+mod attachments;
 mod builder;
 mod derived;
 pub mod messages;

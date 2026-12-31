@@ -34,7 +34,8 @@ use crate::{
     Error, Result,
 };
 
-use super::{request::decode_base64_or_data_url, run_ready::is_local_model_id};
+use super::run_ready::is_local_model_id;
+use crate::cursor::protocol::image::decode_base64_or_data_url;
 
 pub const RUN_WEB_SEARCH_PATH: &str = "/aiserver.v1.AiService/RunWebSearch";
 pub const RUN_WEB_FETCH_PATH: &str = "/aiserver.v1.AiService/RunWebFetch";

@@ -1,7 +1,10 @@
 //! Correlates Tool completion events and gates final result delivery.
 use std::collections::BTreeMap;
 
-use crate::{cursor::protocol::proto::agent::v1 as pb, model::limit_tool_result_text};
+use crate::{
+    cursor::protocol::{inference::MAX_DECOMPRESSED_REQUEST_BYTES, proto::agent::v1 as pb},
+    model::limit_tool_result_text,
+};
 
 const KIB: usize = 1024;
 const READ_CONTENT_LIMIT: usize = 64 * KIB;
@@ -365,9 +368,6 @@ fn gate_mcp(tool: &mut pb::McpToolCall) {
     else {
         return;
     };
-    if success.content.iter().any(is_mcp_notice) {
-        return;
-    }
     let mut notices = Vec::new();
     if structured_json_len(&success.structured_content) > MCP_STRUCTURED_LIMIT {
         let original = structured_json_len(&success.structured_content);
@@ -386,6 +386,11 @@ fn gate_mcp(tool: &mut pb::McpToolCall) {
             "[truncated: MCP content items exceeded {MCP_CONTENT_ITEM_LIMIT} items; showing {MCP_CONTENT_ITEM_LIMIT} of {original_items} items]"
         ));
     }
+    gate_mcp_images(
+        &mut success.content,
+        MAX_DECOMPRESSED_REQUEST_BYTES,
+        &mut notices,
+    );
     let original_text_bytes = success.content.iter().fold(0usize, |total, item| {
         let bytes = match item.content.as_ref() {
             Some(pb::mcp_tool_result_content_item::Content::Text(text)) => text.text.len(),
@@ -427,6 +432,29 @@ fn gate_mcp(tool: &mut pb::McpToolCall) {
     success.content = content;
 }
 
+fn gate_mcp_images(
+    items: &mut Vec<pb::McpToolResultContentItem>,
+    mut remaining: usize,
+    notices: &mut Vec<String>,
+) {
+    items.retain(|item| {
+        let Some(pb::mcp_tool_result_content_item::Content::Image(image)) = &item.content else {
+            return true;
+        };
+        let Some(next) = remaining.checked_sub(image.data.len()) else {
+            notices.push(truncation_notice(
+                "MCP image",
+                remaining,
+                0,
+                image.data.len(),
+            ));
+            return false;
+        };
+        remaining = next;
+        true
+    });
+}
+
 fn mcp_notice(text: String) -> pb::McpToolResultContentItem {
     pb::McpToolResultContentItem {
         content: Some(pb::mcp_tool_result_content_item::Content::Text(
@@ -438,6 +466,7 @@ fn mcp_notice(text: String) -> pb::McpToolResultContentItem {
     }
 }
 
+#[cfg(test)]
 fn is_mcp_notice(item: &pb::McpToolResultContentItem) -> bool {
     matches!(
         item.content.as_ref(),
@@ -538,10 +567,14 @@ fn gate_mcp_resource(tool: &mut pb::ReadMcpResourceToolCall) {
             *text = truncate_text("FetchMcpResource", text, MCP_TEXT_LIMIT);
         }
         Some(pb::read_mcp_resource_success::Content::Blob(blob))
-            if blob.len() > MCP_BINARY_LIMIT =>
+            if blob.len() > MCP_BINARY_LIMIT && super::exec::image_mime_type(blob).is_none() =>
         {
-            let notice =
-                truncation_notice("FetchMcpResource blob", MCP_BINARY_LIMIT, 0, blob.len());
+            let limit = if blob.len() > MAX_DECOMPRESSED_REQUEST_BYTES {
+                MAX_DECOMPRESSED_REQUEST_BYTES
+            } else {
+                MCP_BINARY_LIMIT
+            };
+            let notice = truncation_notice("FetchMcpResource blob", limit, 0, blob.len());
             success.content = Some(pb::read_mcp_resource_success::Content::Text(notice));
         }
         _ => {}
@@ -804,6 +837,24 @@ mod tests {
             "notice must report the actual UTF-8 prefix size: {output}"
         );
         assert!(output.len() <= 81);
+    }
+
+    #[test]
+    fn mcp_image_budget_skips_whole_images_and_keeps_later_items_that_fit() {
+        let image = |size| pb::McpToolResultContentItem {
+            content: Some(pb::mcp_tool_result_content_item::Content::Image(
+                pb::McpImageContent {
+                    data: vec![7; size],
+                    mime_type: "image/png".into(),
+                },
+            )),
+        };
+        let text = mcp_notice("caption".into());
+        let mut items = vec![image(6), image(5), text.clone(), image(4), image(1)];
+        let mut notices = Vec::new();
+        gate_mcp_images(&mut items, 10, &mut notices);
+        assert_eq!(items, [image(6), text, image(4)]);
+        assert_eq!(notices.len(), 2);
     }
 
     #[test]

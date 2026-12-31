@@ -1,6 +1,15 @@
 //! Resolves and persists images and blobs referenced by Cursor inputs.
+use std::collections::HashMap;
+
 use crate::{
-    cursor::{protocol::proto::agent::v1 as pb, services::blob_sync::BlobSynchronizer},
+    cursor::{
+        protocol::{
+            image::{decode_base64_or_data_url, image_mime, selections, Selection, Source},
+            inference::MAX_DECOMPRESSED_REQUEST_BYTES,
+            proto::agent::v1 as pb,
+        },
+        services::blob_sync::BlobSynchronizer,
+    },
     model::ContentPart,
     store::BlobId,
     Error, Result,
@@ -12,66 +21,94 @@ pub async fn parts(
     blobs: &BlobSynchronizer,
 ) -> Result<Vec<ContentPart>> {
     let mut parts = vec![ContentPart::Text { text }];
-    if let Some(context) = &message.selected_context {
-        for (index, image) in context.selected_images.iter().enumerate() {
-            let part = selected_image(image, blobs).await.map_err(|error| {
+    let Some(context) = &message.selected_context else {
+        return Ok(parts);
+    };
+    let mut remaining = MAX_DECOMPRESSED_REQUEST_BYTES;
+    for (index, selection) in unique_images(context).into_iter().enumerate() {
+        if matches!(selection.source, Source::Upload) {
+            return Err(Error::Protocol("The image upload has not been resolved by Grok Build. Please wait for the upload or attach the image again.".into()));
+        }
+        let part = selected_image(selection.source, selection.mime, blobs)
+            .await
+            .map_err(|error| {
                 if !matches!(error, Error::Protocol(_)) {
                     return error;
                 }
-                tracing::warn!(
-                    index,
-                    count = context.selected_images.len(),
-                    has_source = image.data_or_blob_id.is_some(),
-                    "selected image could not be resolved"
-                );
+                tracing::warn!(index, "selected image could not be resolved");
                 Error::Protocol(format!(
                     "Cannot read the attached image at position {}. Please attach it again.",
                     index + 1
                 ))
             })?;
-            parts.push(part);
+        if let ContentPart::Image { data, .. } = &part {
+            remaining = remaining.checked_sub(data.len()).ok_or_else(|| {
+                Error::Protocol("Attached images exceed the request size limit.".into())
+            })?;
         }
+        parts.push(part);
     }
     Ok(parts)
 }
 
-async fn selected_image(
-    image: &pb::SelectedImage,
-    blobs: &BlobSynchronizer,
-) -> Result<ContentPart> {
-    use pb::selected_image::DataOrBlobId;
-
-    let mime_type = image.mime_type.trim();
-    if !mime_type.starts_with("image/") || mime_type.len() == "image/".len() {
-        return Err(Error::Protocol("invalid image type".into()));
-    }
-    let data = match image.data_or_blob_id.as_ref() {
-        Some(DataOrBlobId::Data(data)) => data.clone(),
-        Some(DataOrBlobId::BlobId(raw_id)) => read_attachment(blobs, raw_id).await?,
-        Some(DataOrBlobId::BlobIdWithData(value)) if value.data.is_empty() => {
-            read_attachment(blobs, &value.blob_id).await?
+fn unique_images(context: &pb::SelectedContext) -> Vec<Selection<'_>> {
+    let mut positions = HashMap::<&str, usize>::new();
+    let mut images = Vec::<Selection<'_>>::new();
+    for image in selections(context) {
+        if !image.uuid.is_empty() {
+            if let Some(&index) = positions.get(image.uuid) {
+                if availability(&image.source) > availability(&images[index].source) {
+                    images[index] = image;
+                }
+                continue;
+            }
+            positions.insert(image.uuid, images.len());
         }
-        Some(DataOrBlobId::BlobIdWithData(value)) => {
-            blobs
-                .cache_received(&BlobId::from_bytes(&value.blob_id)?, &value.data)
-                .await?;
-            value.data.clone()
-        }
-        None => return Err(Error::Protocol("missing image source".into())),
-    };
-    if data.is_empty() {
-        return Err(Error::Protocol("selected image data is empty".into()));
+        images.push(image);
     }
-    Ok(ContentPart::Image {
-        mime_type: mime_type.into(),
-        data,
-    })
+    images
 }
 
-async fn read_attachment(blobs: &BlobSynchronizer, raw_id: &[u8]) -> Result<Vec<u8>> {
-    let id = BlobId::from_bytes(raw_id)?;
-    blobs
-        .get_with_timeout(&id, std::time::Duration::from_secs(15))
-        .await?
-        .ok_or_else(|| Error::Protocol("selected image Blob is missing".into()))
+fn availability(source: &Source<'_>) -> u8 {
+    match source {
+        Source::Missing | Source::Data([]) => 0,
+        Source::Upload => 1,
+        Source::Blob(_, []) => 2,
+        Source::Data(_) | Source::Blob(_, _) => 3,
+    }
+}
+
+async fn selected_image(
+    source: Source<'_>,
+    hint: &str,
+    blobs: &BlobSynchronizer,
+) -> Result<ContentPart> {
+    let data = match source {
+        Source::Data(data) => data.to_vec(),
+        Source::Blob(raw, data) => {
+            let id = BlobId::from_bytes(raw)?;
+            if data.is_empty() {
+                blobs
+                    .get_from_client(&id, std::time::Duration::from_secs(15))
+                    .await?
+                    .ok_or_else(|| Error::Protocol("selected image Blob is missing".into()))?
+            } else {
+                blobs.cache_received(&id, data).await?;
+                data.to_vec()
+            }
+        }
+        Source::Upload | Source::Missing => {
+            return Err(Error::Protocol("missing image source".into()))
+        }
+    };
+    if data.starts_with(b"data:") {
+        let (mime_type, data) = std::str::from_utf8(&data)
+            .ok()
+            .and_then(|url| decode_base64_or_data_url(url, hint))
+            .ok_or_else(|| Error::Protocol("invalid inline image".into()))?;
+        return Ok(ContentPart::Image { mime_type, data });
+    }
+    let mime_type =
+        image_mime(&data, hint).ok_or_else(|| Error::Protocol("invalid image content".into()))?;
+    Ok(ContentPart::Image { mime_type, data })
 }

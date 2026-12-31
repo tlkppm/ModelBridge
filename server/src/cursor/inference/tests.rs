@@ -402,6 +402,7 @@ async fn request_translation_decodes_zstd_normalizes_schema_and_preserves_multim
                             InferenceContentPart {
                                 part: Some(inference_content_part::Part::Text(InferenceTextPart {
                                     text: "inspect image".into(),
+                                    provider_options: None,
                                 })),
                             },
                             InferenceContentPart {
@@ -409,6 +410,7 @@ async fn request_translation_decodes_zstd_normalizes_schema_and_preserves_multim
                                     InferenceImagePart {
                                         data: format!("data:image/png;base64,{png_b64}"),
                                         mime_type: None,
+                                        provider_options: None,
                                     },
                                 )),
                             },
@@ -466,9 +468,11 @@ async fn request_translation_decodes_zstd_normalizes_schema_and_preserves_multim
                                     InferenceImagePart {
                                         data: png_b64.clone(),
                                         mime_type: Some("image/png".into()),
+                                        provider_options: None,
                                     },
                                 )),
                             }],
+                            provider_options: None,
                             cursor_tool_call_is_error: None,
                         }],
                     },

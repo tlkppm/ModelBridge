@@ -107,6 +107,15 @@ message AgentConversationTurnStructure {
   optional string encrypted_model = 4;
   optional uint32 dynamic_tool_count = 5;
   repeated uint32 send_message_step_indices = 6;
+  optional string routed_model_display_name = 7;
+  repeated string dynamic_tool_names = 9;
+  optional string user_message_id = 10;
+  repeated uint32 assistant_text_step_indices = 13;
+  optional bool assistant_text_steps_recorded = 14;
+  optional string thread_id = 18;
+  repeated uint32 unfolded_step_indices = 19;
+  optional bool send_message_and_dispatch_steps_recorded = 21;
+  repeated uint32 broken_text_step_indices = 24;
 }
 
 // Copied from: local:agent.v1.AgentHostBackgroundWork (var: aRd)
@@ -706,6 +715,9 @@ message AskQuestionToolCall {
 // Copied from: local:agent.v1.AssistantMessage (var: Ult)
 message AssistantMessage {
   string text = 1;
+  optional uint64 started_at_ms = 2;
+  optional uint64 completed_at_ms = 3;
+  optional string message_id = 4;
 }
 
 // Copied from: local:agent.v1.AsyncAskQuestionCompletionAction (var: mvs)
@@ -1655,6 +1667,7 @@ message ConversationStateStructure {
   map<string, bytes> subagent_state_refs = 31;
   optional GoalState goal_state = 32;
   optional bool is_root_project_conversation = 33;
+  optional bool uses_send_message = 60;
 }
 
 // Copied from: local:agent.v1.ConversationStep (var: MG)
@@ -5336,6 +5349,10 @@ message ReadSuccess {
   bool truncated = 6;
   optional bytes output_blob_id = 7;
   bool range_applied = 8;
+  optional string sha256 = 9;
+  optional int64 size_bytes = 10;
+  optional bool redacted = 11;
+  optional int64 modified_time_ms = 12;
   oneof output {
     string content = 2;
     bytes data = 5;
@@ -5421,6 +5438,8 @@ message ReadToolSuccess {
   optional bool include_line_numbers = 11;
   repeated string related_cursor_rule_paths = 12;
   repeated CursorRule related_cursor_rules = 13;
+  repeated bytes page_image_blob_ids = 14;
+  repeated bytes page_images = 15;
   oneof output {
     string content = 1;
     bytes data = 6;
@@ -6412,6 +6431,7 @@ message SelectedImage {
     bytes blob_id = 1;
     bytes data = 8;
     BlobIdWithData blob_id_with_data = 9;
+    PromptUploadRef prompt_upload_ref = 10;
   }
 }
 
@@ -6636,6 +6656,33 @@ message SendMessageArgs {
     SendMessageText text = 1;
     SendMessageAttachment attachment = 2;
   }
+  optional string reply_to = 3;
+  optional bool replace_previous_message = 4;
+  repeated SendMessageQuestion questions = 6;
+  optional string edits_message_id = 8;
+}
+
+message SendMessageQuestion {
+  string id = 1;
+  string prompt = 2;
+  oneof kind {
+    SendMessageChoiceQuestion choice = 3;
+  }
+  optional string task_key = 4;
+}
+
+message SendMessageChoiceQuestion {
+  repeated SendMessageQuestionOption options = 1;
+  bool multiple = 2;
+  bool allow_custom = 3;
+}
+
+message SendMessageQuestionOption {
+  string id = 1;
+  string label = 2;
+  optional string description = 3;
+  bool recommended = 4;
+  optional string image = 5;
 }
 
 // Copied from: local:agent.v1.SendMessageAttachment (var: _0l)
@@ -6661,6 +6708,14 @@ message SendMessageResult {
 message SendMessageSuccess {
   uint64 timestamp = 1;
   string message_id = 2;
+  optional string thread_id = 3;
+  optional SendMessageEditedMessage edited_message = 5;
+  optional bool reply_to_unknown = 6;
+}
+
+message SendMessageEditedMessage {
+  SendMessageArgs args = 1;
+  uint64 timestamp = 2;
 }
 
 // Copied from: local:agent.v1.SendMessageText (var: b0l)
@@ -7885,6 +7940,7 @@ message TerminatePtyResponse {
 message TextDeltaUpdate {
   string text = 1;
   bool is_server_notice = 2;
+  optional string message_id = 3;
 }
 
 // Copied from: local:agent.v1.ThinkingCompletedUpdate (var: Bwi)
@@ -7906,6 +7962,9 @@ message ThinkingDetails {
 message ThinkingMessage {
   string text = 1;
   uint32 duration_ms = 2;
+  optional uint64 started_at_ms = 3;
+  optional uint64 completed_at_ms = 4;
+  optional bool narration = 5;
 }
 
 // Copied from: local:agent.v1.ThinkingStyle (var: DLt)
@@ -8363,6 +8422,7 @@ message UserMessageAction {
   repeated UserMessage prepend_user_messages = 4;
   optional InterruptedPendingToolCallResolutions interrupted_pending_tool_call_resolutions = 6;
   optional ConversationHistory conversation_history = 7;
+  optional ConversationHistory trailing_conversation_history = 8;
 }
 
 // Copied from: local:agent.v1.UserMessageAppendedUpdate (var: jwi)

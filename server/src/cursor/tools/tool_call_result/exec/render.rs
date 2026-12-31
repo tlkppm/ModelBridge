@@ -6,39 +6,65 @@ use crate::{cursor::protocol::proto::agent::v1 as pb, model::ToolCall, Error, Re
 pub(super) fn read(
     result: &pb::ReadResult,
     call: &ToolCall,
-    image_blob_pending: bool,
-) -> Result<pb::ReadToolResult> {
-    use pb::{read_result::Result as Input, read_tool_result::Result as Output};
+    args: Option<&pb::ReadToolArgs>,
+    redacted: bool,
+) -> Result<(pb::ReadToolResult, Option<super::ReadImage>)> {
+    use pb::{
+        read_result::Result as Input, read_success::Output, read_tool_success::Output as Rendered,
+    };
+    let mut image = None;
     let result = match result.result.as_ref() {
-        Some(Input::Success(success)) => Output::Success(pb::ReadToolSuccess {
-            is_empty: match success.output.as_ref() {
-                Some(pb::read_success::Output::Content(content)) => content.is_empty(),
-                Some(pb::read_success::Output::Data(data)) => data.is_empty(),
-                None => true,
-            },
-            exceeded_limit: success.truncated,
-            total_lines: success.total_lines.max(0) as u32,
-            file_size: success.file_size.max(0).min(u32::MAX as i64) as u32,
-            path: success.path.clone(),
-            read_range: read_range(call),
-            include_line_numbers: call
-                .arguments
-                .get("include_line_numbers")
-                .and_then(Value::as_bool),
-            output: success
-                .output
-                .as_ref()
-                .filter(|_| !image_blob_pending)
-                .map(|output| match output {
-                    pb::read_success::Output::Content(content) => {
-                        pb::read_tool_success::Output::Content(content.clone())
+        Some(Input::Success(success)) => {
+            let path = if success.path.is_empty() {
+                args.map_or("", |args| args.path.as_str())
+            } else {
+                &success.path
+            };
+            let output = match success.output.as_ref() {
+                Some(Output::Content(text)) => Some(Rendered::Content(text.clone())),
+                _ if redacted
+                    || success.redacted == Some(true)
+                    || success.truncated
+                    || success.range_applied =>
+                {
+                    None
+                }
+                Some(Output::Data(data)) => {
+                    if let Some(mime) = super::image_mime_type(data) {
+                        image = Some(super::ReadImage {
+                            data: data.clone(),
+                            mime_type: mime.into(),
+                            path: path.into(),
+                        });
+                        None
+                    } else {
+                        Some(Rendered::Data(data.clone()))
                     }
-                    pb::read_success::Output::Data(data) => {
-                        pb::read_tool_success::Output::Data(data.clone())
-                    }
+                }
+                None => success.output_blob_id.as_ref().and_then(|id| {
+                    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+                    (id.len() == 32
+                        && matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"))
+                    .then(|| Rendered::DataBlobId(id.clone()))
                 }),
-            ..Default::default()
-        }),
+            };
+            pb::read_tool_result::Result::Success(pb::ReadToolSuccess {
+                is_empty: match &output {
+                    Some(Rendered::Content(text)) => text.is_empty(),
+                    Some(Rendered::Data(data)) => data.is_empty(),
+                    Some(_) => false,
+                    None => image.is_none(),
+                },
+                exceeded_limit: success.truncated,
+                total_lines: success.total_lines.max(0) as u32,
+                file_size: success.file_size.max(0).min(u32::MAX as i64) as u32,
+                path: path.into(),
+                read_range: read_range(call),
+                include_line_numbers: args.and_then(|args| args.include_line_numbers),
+                output,
+                ..Default::default()
+            })
+        }
         Some(Input::Error(value)) => error_read(&value.error),
         Some(Input::Rejected(value)) => error_read(&value.reason),
         Some(Input::FileNotFound(value)) => error_read(&format!("file not found: {}", value.path)),
@@ -48,9 +74,12 @@ pub(super) fn read(
         Some(Input::InvalidFile(value)) => error_read(&value.reason),
         None => return Err(missing("read")),
     };
-    Ok(pb::ReadToolResult {
-        result: Some(result),
-    })
+    Ok((
+        pb::ReadToolResult {
+            result: Some(result),
+        },
+        image,
+    ))
 }
 
 fn error_read(message: &str) -> pb::read_tool_result::Result {

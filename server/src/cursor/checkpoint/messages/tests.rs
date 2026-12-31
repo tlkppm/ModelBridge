@@ -244,6 +244,62 @@ fn unavailable_checkpoint_images_keep_text_and_do_not_disclose_sources() {
 }
 
 #[test]
+fn native_typed_arrays_and_compatible_image_parts_decode_without_path_access() {
+    let wire = json!({"role":"user","content":[
+        {"type":"image","image":{"__type":"Uint8Array","hex":"474946383961"}},
+        {"type":"image_url","image_url":{"url":"data:image/gif;base64,R0lGODlh"}},
+        {"type":"input_image","image_url":"data:image/gif;base64,R0lGODlh"},
+        {"type":"image","source":{"type":"base64","media_type":"image/gif","data":"R0lGODlh"}},
+        {"type":"file","mime_type":"image/gif","data":{"type":"Buffer","data":[71,73,70,56,57,97]}},
+        {"type":"image","image":{"__type":"Uint8Array","hex":"0fg"}},
+        {"type":"image","image":{"0":71,"2":70}},
+        {"type":"input_image","image_url":"https://example.invalid/private"},
+        {"type":"image_ref","attachment_path":"/private","size_bytes":6},
+        {"type":"text","text":"kept"}
+    ]});
+    let message = decode(&serde_json::to_vec(&wire).unwrap(), "image-test".into()).unwrap();
+    let MessageContent::Parts { parts } = message.content else {
+        panic!("user parts")
+    };
+    assert_eq!(parts.len(), 10);
+    assert!(parts[..5].iter().all(|part| matches!(part, ContentPart::Image { mime_type, data } if mime_type == "image/gif" && data == b"GIF89a")));
+    assert!(parts[5..9].iter().all(|part| matches!(part, ContentPart::Text { text } if text == "[Historical image unavailable]")));
+    assert!(matches!(&parts[9], ContentPart::Text {text} if text == "kept"));
+}
+
+#[test]
+fn tool_history_keeps_interleaved_images_and_indexed_descriptions_across_round_trips() {
+    let wire = json!({"role":"tool","content":[{
+        "type":"tool-result", "toolCallId":"tool", "toolName":"Read", "result":"description",
+        "providerOptions":{"cursor":{"imageDescriptions":{"2":"image caption", "3":"private"}}},
+        "experimental_content":[
+            {"type":"image","data":"R0lGODlh","mimeType":"image/gif"},
+            {"type":"text","text":"description"},
+            {"type":"image_ref","attachment_path":"/missing"},
+            {"type":"image_ref","blob_key":"inline-image/unknown"}
+        ]
+    }]});
+    let message = decode(&serde_json::to_vec(&wire).unwrap(), "tool-image".into()).unwrap();
+    let stored: CanonicalMessage =
+        serde_json::from_slice(&serde_json::to_vec(&message).unwrap()).unwrap();
+    assert_eq!(message, stored);
+    let projected = project_messages(&[stored]).unwrap();
+    let encoded = wire_message(&projected[0], "model", None).unwrap();
+    let output = &encoded["content"][0]["experimental_content"];
+    assert_eq!(output[0]["data"], "R0lGODlh");
+    assert_eq!(output[1]["text"], "description");
+    assert_eq!(
+        output[2]["text"],
+        "[Historical image unavailable] image caption"
+    );
+    assert_eq!(output[3]["text"], "[Historical image unavailable]");
+    assert_eq!(
+        decode(&serde_json::to_vec(&encoded).unwrap(), "tool-image".into()).unwrap(),
+        message
+    );
+}
+
+#[test]
 fn image_recovery_does_not_hide_other_message_errors() {
     for invalid in [
         json!({"type":"text"}),

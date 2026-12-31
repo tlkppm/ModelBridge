@@ -2,13 +2,47 @@
 use sqlx::{Row, Sqlite, Transaction};
 
 use crate::{
-    model::{CanonicalMessage, ConversationId},
+    model::{CanonicalMessage, ContentPart, ConversationId, ProjectedContent, ProjectedMessage},
     Error, Result,
 };
 
 use super::{now_ms, Store};
 
 impl Store {
+    pub(crate) async fn hydrate_tool_images(
+        &self,
+        messages: &mut [ProjectedMessage],
+    ) -> Result<()> {
+        for message in messages {
+            let ProjectedContent::ToolResult(result) = &mut message.content else {
+                continue;
+            };
+            let Some(image) = &result.image else { continue };
+            let mut parts = vec![ContentPart::Text {
+                text: result.content.clone(),
+            }];
+            for (blob_id, mime) in image.blobs() {
+                let id = super::BlobId::from_base64(blob_id)?;
+                match self.get_blob(&id).await? {
+                    Some(data) if !data.is_empty() && super::BlobId::digest(&data) == id => {
+                        parts.push(ContentPart::Image {
+                            mime_type: mime.into(),
+                            data,
+                        });
+                    }
+                    _ => {
+                        tracing::warn!("stored tool image unavailable during replay");
+                        parts.push(ContentPart::Text {
+                            text: "[Historical image unavailable]".into(),
+                        });
+                    }
+                }
+            }
+            result.provider_parts = parts;
+        }
+        Ok(())
+    }
+
     pub async fn message(
         &self,
         conversation_id: &ConversationId,

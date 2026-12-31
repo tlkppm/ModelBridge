@@ -3,6 +3,7 @@
 mod action;
 mod break_messages;
 mod context;
+mod history;
 mod images;
 mod insert_messages;
 mod model;

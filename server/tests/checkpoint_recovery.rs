@@ -622,6 +622,202 @@ async fn historical_image_failures_keep_the_remaining_history_and_start_the_mode
 }
 
 #[tokio::test]
+async fn native_tool_batches_and_current_uploads_preserve_images_without_duplicating_roots() {
+    use serde_json::json;
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "image-replay".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("ok".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
+    let assets =
+        PromptAssets::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompt/cursor"))
+            .unwrap();
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(provider.clone()),
+        PromptCompiler::new(assets),
+    );
+    let data = b"GIF89a";
+    let digest = BlobId::digest(data);
+    let roots = [
+        json!({"role":"system","content":"instructions"}),
+        json!({"role":"user","content":"read both"}),
+        json!({"role":"assistant","content":[
+            {"type":"tool-call","toolCallId":"one","toolName":"Read","args":{}},
+            {"type":"tool-call","toolCallId":"two","toolName":"Read","args":{}}
+        ]}),
+        json!({"role":"tool","content":[
+            {"type":"tool-result","toolCallId":"one","toolName":"Read","result":"first"},
+            {"type":"tool-result","toolCallId":"two","toolName":"Read","result":"second",
+                "experimentalContent":[{"type":"image","data":format!("attachment-blob:{}.gif", hex::encode(digest.as_bytes()))}]}
+        ]}),
+    ];
+    let mut state = pb::ConversationStateStructure::default();
+    for root in roots {
+        let id = store
+            .put_blob(&serde_json::to_vec(&root).unwrap(), &[])
+            .await
+            .unwrap();
+        state.root_prompt_messages_json.push(id.as_bytes().to_vec());
+    }
+    let mut start = start_request();
+    let Some(pb::agent_client_message::Message::RunRequest(request)) = start.message.as_mut()
+    else {
+        unreachable!()
+    };
+    request.conversation_state = Some(state.clone());
+    request.pre_fetched_blobs.push(pb::PreFetchedBlob {
+        id: digest.as_bytes().to_vec(),
+        value: data.to_vec(),
+    });
+    let Some(pb::conversation_action::Action::UserMessageAction(action)) = request
+        .action
+        .as_mut()
+        .and_then(|action| action.action.as_mut())
+    else {
+        unreachable!()
+    };
+    action.user_message.as_mut().unwrap().selected_context = Some(pb::SelectedContext {
+        selected_images: vec![pb::SelectedImage {
+            uuid: "attached".into(),
+            data_or_blob_id: Some(pb::selected_image::DataOrBlobId::PromptUploadRef(
+                Default::default(),
+            )),
+            ..Default::default()
+        }],
+        selected_documents: vec![pb::SelectedDocument {
+            uuid: "attached".into(),
+            mime_type: "image/gif".into(),
+            data_or_blob_id: Some(pb::selected_document::DataOrBlobId::BlobId(
+                digest.as_bytes().to_vec(),
+            )),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let handle = registry.get_or_create("first-run").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(start),
+        })
+        .await
+        .unwrap();
+    let mut seqno = 1;
+    let mut settled = None;
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        if flags & connect::END_STREAM_FLAG != 0 {
+            let end: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            assert!(end.get("error").is_none(), "{end}");
+            break;
+        }
+        match pb::AgentServerMessage::decode(payload).unwrap().message {
+            Some(pb::agent_server_message::Message::KvServerMessage(kv)) => {
+                assert!(matches!(
+                    kv.message,
+                    Some(pb::kv_server_message::Message::SetBlobArgs(_))
+                ));
+                acknowledge(&handle, &mut seqno, kv.id).await;
+            }
+            Some(pb::agent_server_message::Message::ConversationCheckpointUpdate(checkpoint))
+                if checkpoint.pending_tool_calls.is_empty() =>
+            {
+                settled = Some(checkpoint.root_prompt_messages_json);
+            }
+            _ => {}
+        }
+    }
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    let history = &requests[0].history;
+    let image = ContentPart::Image {
+        mime_type: "image/gif".into(),
+        data: data.to_vec(),
+    };
+    assert!(
+        matches!(&history[2].content, ProjectedContent::ToolResult(tool) if tool.call_id == "one")
+    );
+    assert!(
+        matches!(&history[3].content, ProjectedContent::ToolResult(tool) if tool.call_id == "two" && tool.provider_parts == [ContentPart::Text { text: "second".into() }, image.clone()])
+    );
+    assert!(
+        matches!(&history.last().unwrap().content, ProjectedContent::Parts(parts) if parts.len() == 2 && parts[1] == image)
+    );
+    let settled = settled.unwrap();
+    assert_eq!(&settled[1..4], &state.root_prompt_messages_json[1..4]);
+    assert_eq!(settled.len(), history.len() + 1);
+}
+
+#[tokio::test]
+async fn unresolved_current_upload_never_reaches_the_provider_or_discloses_the_upload_id() {
+    let (_directory, store) = fixtures::temp_store().await;
+    let provider = fake_provider::FakeProvider::default();
+    let registry = TransportRegistry::new(
+        store,
+        Arc::new(provider.clone()),
+        PromptCompiler::new(PromptAssets::embedded().unwrap()),
+    );
+    let mut start = start_request();
+    let Some(pb::agent_client_message::Message::RunRequest(request)) = start.message.as_mut()
+    else {
+        unreachable!()
+    };
+    let Some(pb::conversation_action::Action::UserMessageAction(action)) = request
+        .action
+        .as_mut()
+        .and_then(|action| action.action.as_mut())
+    else {
+        unreachable!()
+    };
+    action.user_message.as_mut().unwrap().selected_context = Some(pb::SelectedContext {
+        selected_images: vec![pb::SelectedImage {
+            data_or_blob_id: Some(pb::selected_image::DataOrBlobId::PromptUploadRef(
+                pb::PromptUploadRef {
+                    upload_id: "unresolved-fixture".into(),
+                },
+            )),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let handle = registry.get_or_create("first-run").await.unwrap();
+    let mut output = handle.subscribe();
+    handle
+        .command(TransportCommand::Append {
+            seqno: 0,
+            message: Box::new(start),
+        })
+        .await
+        .unwrap();
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (flags, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        if flags & connect::END_STREAM_FLAG != 0 {
+            let error = std::str::from_utf8(&payload).unwrap();
+            assert!(error.contains("attach the image again"), "{error}");
+            assert!(!error.contains("unresolved-fixture"));
+            break;
+        }
+    }
+    assert!(provider.requests().is_empty());
+}
+
+#[tokio::test]
 async fn recovery_rejects_a_kv_get_payload_whose_hash_does_not_match_the_blob_id() {
     let (_directory, store) = fixtures::temp_store().await;
     let assets = PromptAssets::load(

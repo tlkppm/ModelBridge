@@ -32,11 +32,8 @@ pub(crate) fn from_exec(
         return mcp_state::complete(pending, result);
     }
     let call = &pending.call;
-    let read_image = read_image(wire_result);
+    let mut read_image = None;
     let (mut content, is_error) = output::output(wire_result, call)?;
-    if let Some(image) = &read_image {
-        content = format!("Read image file: {}", image.path);
-    }
     let mut rendered = match &pending.stage {
         ExecStage::DynamicMcp(definition) => {
             interaction::render_dynamic_mcp(call, definition, false)
@@ -59,7 +56,17 @@ pub(crate) fn from_exec(
         }
         (Some(Tool::ReadToolCall(tool)), Message::ReadResult(result))
         | (Some(Tool::ReadToolCall(tool)), Message::RedactedReadResult(result)) => {
-            tool.result = Some(render::read(result, call, read_image.is_some())?);
+            let (result, image) = render::read(
+                result,
+                call,
+                tool.args.as_ref(),
+                matches!(wire_result, Message::RedactedReadResult(_)),
+            )?;
+            if let Some(image) = &image {
+                content = format!("Read image file: {}", image.path);
+            }
+            read_image = image;
+            tool.result = Some(result);
         }
         (Some(Tool::ReadLintsToolCall(tool)), Message::DiagnosticsResult(result)) => {
             tool.result = Some(render::diagnostics(result)?);
@@ -105,26 +112,10 @@ pub(crate) fn from_exec(
     .with_read_image(read_image))
 }
 
-fn read_image(message: &pb::exec_client_message::Message) -> Option<ReadImage> {
-    use pb::{exec_client_message::Message, read_result::Result, read_success::Output};
-    let result = match message {
-        Message::ReadResult(result) | Message::RedactedReadResult(result) => result,
-        _ => return None,
-    };
-    let Result::Success(success) = result.result.as_ref()? else {
+pub(super) fn image_mime_type(data: &[u8]) -> Option<&'static str> {
+    if data.len() > crate::cursor::protocol::inference::MAX_DECOMPRESSED_REQUEST_BYTES {
         return None;
-    };
-    let Output::Data(data) = success.output.as_ref()? else {
-        return None;
-    };
-    Some(ReadImage {
-        mime_type: image_mime_type(data)?.into(),
-        data: data.clone(),
-        path: success.path.clone(),
-    })
-}
-
-fn image_mime_type(data: &[u8]) -> Option<&'static str> {
+    }
     let reader = image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
         .ok()?;

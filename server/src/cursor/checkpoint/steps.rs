@@ -1,7 +1,12 @@
 //! Buffers Conversation steps that have not yet been persisted.
 use std::time::Duration;
 
-use crate::cursor::{protocol::proto::agent::v1 as pb, tools::tool_call_result::ToolCompletion};
+use uuid::Uuid;
+
+use crate::cursor::{
+    protocol::proto::agent::v1 as pb,
+    tools::{runtime::now_ms, tool_call_result::ToolCompletion},
+};
 
 #[derive(Default)]
 pub struct PendingSteps {
@@ -13,43 +18,44 @@ pub struct PendingSteps {
 pub struct StepBuffer {
     steps: Vec<pb::ConversationStep>,
     read_paths: Vec<String>,
-    text: String,
-    thinking: String,
+    text: pb::AssistantMessage,
+    thinking: pb::ThinkingMessage,
 }
 
 impl StepBuffer {
-    pub fn text_delta(&mut self, delta: &str) {
-        self.text.push_str(delta);
+    pub fn text_delta(&mut self, delta: &str) -> &str {
+        self.text.started_at_ms.get_or_insert_with(now_ms);
+        self.text.text.push_str(delta);
+        self.text
+            .message_id
+            .get_or_insert_with(|| Uuid::new_v4().to_string())
     }
 
     pub fn finish_text(&mut self) {
-        if self.text.is_empty() {
+        let mut message = std::mem::take(&mut self.text);
+        if message.text.is_empty() {
             return;
         }
+        message.completed_at_ms = Some(now_ms());
         self.steps.push(pb::ConversationStep {
-            message: Some(pb::conversation_step::Message::AssistantMessage(
-                pb::AssistantMessage {
-                    text: std::mem::take(&mut self.text),
-                },
-            )),
+            message: Some(pb::conversation_step::Message::AssistantMessage(message)),
         });
     }
 
     pub fn thinking_delta(&mut self, delta: &str) {
-        self.thinking.push_str(delta);
+        self.thinking.started_at_ms.get_or_insert_with(now_ms);
+        self.thinking.text.push_str(delta);
     }
 
     pub fn finish_thinking(&mut self, duration: Duration) {
-        if self.thinking.is_empty() {
+        let mut message = std::mem::take(&mut self.thinking);
+        if message.text.is_empty() {
             return;
         }
+        message.duration_ms = duration.as_millis().min(u32::MAX as u128) as u32;
+        message.completed_at_ms = Some(now_ms());
         self.steps.push(pb::ConversationStep {
-            message: Some(pb::conversation_step::Message::ThinkingMessage(
-                pb::ThinkingMessage {
-                    text: std::mem::take(&mut self.thinking),
-                    duration_ms: duration.as_millis().min(u32::MAX as u128) as u32,
-                },
-            )),
+            message: Some(pb::conversation_step::Message::ThinkingMessage(message)),
         });
     }
 
@@ -81,8 +87,8 @@ impl StepBuffer {
     }
 
     pub fn discard_model_output(&mut self) {
-        self.text.clear();
-        self.thinking.clear();
+        self.text = Default::default();
+        self.thinking = Default::default();
         self.steps.retain(|step| {
             !matches!(
                 step.message,
@@ -107,9 +113,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn streamed_text_and_checkpoint_share_one_id_per_segment() {
+        let mut buffer = StepBuffer::default();
+        let id = buffer.text_delta("first").to_owned();
+        assert_eq!(buffer.text_delta(" part"), id);
+        let update = crate::cursor::protocol::events::text_delta(" part".into(), &id);
+        let Some(pb::agent_server_message::Message::InteractionUpdate(update)) = update.message
+        else {
+            panic!("expected text update");
+        };
+        assert!(
+            matches!(update.message, Some(pb::interaction_update::Message::TextDelta(delta))
+            if delta.message_id.as_deref() == Some(id.as_str()))
+        );
+        buffer.finish_text();
+        let steps = buffer.take().steps;
+        assert!(
+            matches!(&steps[0].message, Some(pb::conversation_step::Message::AssistantMessage(message))
+            if message.message_id.as_deref() == Some(id.as_str()) && message.text == "first part"
+                && message.started_at_ms.is_some() && message.completed_at_ms.is_some())
+        );
+        let next = buffer.text_delta("second").to_owned();
+        assert_ne!(next, id);
+        buffer.discard_model_output();
+        assert_ne!(buffer.text_delta("retry"), next);
+    }
+
+    #[test]
     fn failed_attempt_output_is_retained_for_the_next_checkpoint() {
         let mut buffer = StepBuffer::default();
-        buffer.text_delta("partial answer");
+        let _ = buffer.text_delta("partial answer");
         buffer.thinking_delta("partial reasoning");
 
         buffer.finish_model_attempt();
@@ -131,7 +164,7 @@ mod tests {
     #[test]
     fn interrupted_model_output_is_not_persisted_as_checkpoint_steps() {
         let mut buffer = StepBuffer::default();
-        buffer.text_delta("partial answer");
+        let _ = buffer.text_delta("partial answer");
         buffer.finish_text();
         buffer.thinking_delta("partial reasoning");
         buffer.finish_thinking(Duration::from_millis(25));

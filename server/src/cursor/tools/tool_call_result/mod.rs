@@ -13,8 +13,8 @@ use tokio::sync::mpsc;
 
 use crate::{
     cursor::protocol::proto::agent::v1 as pb,
-    model::{ToolCall, ToolImageReference, ToolResult},
-    store::BlobId,
+    model::{ToolCall, ToolImageBlob, ToolImageReference, ToolResult},
+    store::{BlobId, Store},
     Error, Result,
 };
 
@@ -57,8 +57,107 @@ impl ToolCompletion {
         self
     }
 
-    pub(crate) fn take_read_image(&mut self) -> Option<ReadImage> {
-        self.read_image.take()
+    pub(crate) async fn resolve_read_image(
+        &mut self,
+        blobs: &crate::cursor::services::blob_sync::BlobSynchronizer,
+    ) -> Result<Option<ReadImage>> {
+        if let Some(image) = self.read_image.take() {
+            return Ok(Some(image));
+        }
+        let Some(pb::tool_call::Tool::ReadToolCall(call)) = self.tool_call.tool.as_mut() else {
+            return Ok(None);
+        };
+        let Some(pb::read_tool_result::Result::Success(success)) =
+            call.result.as_mut().and_then(|item| item.result.as_mut())
+        else {
+            return Ok(None);
+        };
+        let Some(pb::read_tool_success::Output::DataBlobId(raw_id)) = &success.output else {
+            return Ok(None);
+        };
+        let id = BlobId::from_bytes(raw_id)?;
+        let resolved = blobs
+            .get_from_client(&id, std::time::Duration::from_secs(5))
+            .await;
+        let image = match resolved {
+            Ok(Some(data)) => exec::image_mime_type(&data).map(|mime| ReadImage {
+                data,
+                mime_type: mime.into(),
+                path: success.path.clone(),
+            }),
+            Ok(None) | Err(Error::Protocol(_)) => None,
+            Err(error) => return Err(error),
+        };
+        if image.is_none() {
+            self.result.content =
+                "The image attachment was not available. Please read it again.".into();
+            success.output = Some(pb::read_tool_success::Output::Content(
+                self.result.content.clone(),
+            ));
+            tracing::warn!("Cursor image-only Read reference could not be resolved");
+        }
+        Ok(image)
+    }
+
+    pub(crate) async fn persist_mcp_images(&mut self, store: &Store) -> Result<()> {
+        use pb::tool_call::Tool;
+        if self.result.is_error {
+            return Ok(());
+        }
+        let images: Vec<&[u8]> = match self.tool_call.tool.as_ref() {
+            Some(Tool::McpToolCall(call)) => {
+                let Some(pb::mcp_tool_result::Result::Success(success)) =
+                    call.result.as_ref().and_then(|item| item.result.as_ref())
+                else {
+                    return Ok(());
+                };
+                success
+                    .content
+                    .iter()
+                    .filter_map(|item| match &item.content {
+                        Some(pb::mcp_tool_result_content_item::Content::Image(image)) => {
+                            Some(image.data.as_slice())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
+            Some(Tool::ReadMcpResourceToolCall(call)) => {
+                let Some(pb::read_mcp_resource_exec_result::Result::Success(success)) =
+                    call.result.as_ref().and_then(|item| item.result.as_ref())
+                else {
+                    return Ok(());
+                };
+                let Some(pb::read_mcp_resource_success::Content::Blob(data)) = &success.content
+                else {
+                    return Ok(());
+                };
+                vec![data.as_slice()]
+            }
+            _ => return Ok(()),
+        };
+        let mut reference: Option<ToolImageReference> = None;
+        for data in images {
+            let Some(mime) = exec::image_mime_type(data) else {
+                continue;
+            };
+            let blob_id = store.put_blob(data, &[]).await?.to_base64();
+            if let Some(image) = &mut reference {
+                image.additional.push(ToolImageBlob {
+                    blob_id,
+                    mime_type: mime.into(),
+                });
+            } else {
+                reference = Some(ToolImageReference {
+                    blob_id,
+                    mime_type: mime.into(),
+                    path: String::new(),
+                    additional: Vec::new(),
+                });
+            }
+        }
+        self.result.image = reference;
+        Ok(())
     }
 
     pub(crate) fn persist_read_image(&mut self, blob_id: &BlobId, image: &ReadImage) -> Result<()> {
@@ -67,6 +166,7 @@ impl ToolCompletion {
             blob_id: blob_id.to_base64(),
             mime_type: image.mime_type.clone(),
             path: image.path.clone(),
+            additional: Vec::new(),
         });
         let Some(pb::tool_call::Tool::ReadToolCall(call)) = self.tool_call.tool.as_mut() else {
             return Err(Error::Protocol(
@@ -87,6 +187,7 @@ impl ToolCompletion {
                 args.path.clone_from(&image.path);
             }
         }
+        success.is_empty = false;
         success.output = Some(pb::read_tool_success::Output::DataBlobId(
             blob_id.as_bytes().to_vec(),
         ));
@@ -152,6 +253,7 @@ impl ToolCompletion {
             blob_id: blob_id.to_base64(),
             mime_type: image.mime_type.clone(),
             path: image.path.clone(),
+            additional: Vec::new(),
         });
         let Some(pb::tool_call::Tool::GenerateImageToolCall(call)) = self.tool_call.tool.as_mut()
         else {
