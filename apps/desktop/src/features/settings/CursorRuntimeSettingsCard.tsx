@@ -121,7 +121,7 @@ export function CursorRuntimeSettingsCard() {
               </div>
               <p className="text-xs text-subtle leading-relaxed">
                 {t(
-                  "开启后，Grok Build 自行展示消息、图片和工具卡片。PrismGate 不对客户端脚本和界面应用补丁，不改写工具说明或历史结果，也不自动插入图片 Markdown。关闭后恢复额外的正文预览、用量显示和关于页增强。",
+                  "开启后，Grok Build 负责展示消息、图片和工具卡片，PrismGate 不再自动插入正文图片预览。无论开关状态如何，接管期间都会应用客户端脚本补丁，保留用量显示和关于页增强。",
                 )}
               </p>
             </div>

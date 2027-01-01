@@ -851,7 +851,7 @@ impl ControlService {
         &self,
         settings: CursorRuntimeSettings,
     ) -> Result<CursorRuntimeSettings> {
-        self.cursor_harness.set_runtime_settings(settings).await
+        self.store.set_cursor_runtime_settings(settings).await
     }
 
     pub async fn image_generation_settings(

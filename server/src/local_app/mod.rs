@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     network::NetworkClients,
-    store::{CursorRuntimeSettings, Store, TabMode, TabSettings},
+    store::{Store, TabMode, TabSettings},
     Error, Result,
 };
 
@@ -235,32 +235,6 @@ impl CursorHarness {
         Ok(saved)
     }
 
-    pub(crate) async fn set_runtime_settings(
-        &self,
-        settings: CursorRuntimeSettings,
-    ) -> Result<CursorRuntimeSettings> {
-        let proxy = self.inner.proxy.lock().await;
-        let previous = self.inner.store.cursor_runtime_settings().await?;
-        let Some(addr) = self.backend_addr().filter(|_| {
-            proxy.port().is_some()
-                && previous.uses_native_presentation() != settings.uses_native_presentation()
-                && !self.inner.shutdown.is_cancelled()
-        }) else {
-            return self.inner.store.set_cursor_runtime_settings(settings).await;
-        };
-        let result = async {
-            self.sync_presentation(addr, settings, true).await?;
-            self.inner.store.set_cursor_runtime_settings(settings).await
-        }
-        .await;
-        if result.is_err() {
-            if let Err(error) = self.sync_presentation(addr, previous, true).await {
-                tracing::warn!(%error, "could not restore the previous Grok Build presentation mode");
-            }
-        }
-        result
-    }
-
     async fn enable(&self, explicit_takeover: bool) -> Result<()> {
         self.inner
             .shutdown
@@ -332,50 +306,26 @@ impl CursorHarness {
         &self,
         proxy_url: &str,
         backend_addr: SocketAddr,
-        starting: bool,
+        force_ui_patch: bool,
     ) -> Result<()> {
-        let runtime = self.inner.store.cursor_runtime_settings().await?;
         account::inject_if_missing().await?;
         if self.inner.shutdown.is_cancelled() {
             return Err(Error::Cancelled);
         }
         settings::write_proxy_settings(proxy_url)?;
-        if let Err(error) = self
-            .sync_presentation(backend_addr, runtime, starting)
-            .await
-        {
-            tracing::warn!(%error, "could not synchronize Grok Build presentation");
-        }
-        Ok(())
-    }
-
-    async fn sync_presentation(
-        &self,
-        backend_addr: SocketAddr,
-        runtime: CursorRuntimeSettings,
-        force: bool,
-    ) -> Result<()> {
-        if runtime.uses_native_presentation() {
-            let was_patched = self.stop_ui_patch_watcher().await;
-            if force || was_patched {
-                let restored =
-                    cleanup_step("ui_restore", false, ui_patch::restore_if_patched).await?;
-                tracing::info!(
-                    restored,
-                    "using native Grok Build presentation without UI patches"
-                );
-            }
-            return Ok(());
-        }
         let cancel = self.inner.shutdown.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
-        let result = tokio::task::spawn_blocking(move || {
-            ui_patch::apply_if_active(backend_addr, force, Some(&cancel))
+        let patch_result = tokio::task::spawn_blocking(move || {
+            ui_patch::apply_if_active(backend_addr, force_ui_patch, Some(&cancel))
         })
         .await
-        .map_err(|error| Error::Store(format!("UI patch task failed: {error}")))?;
+        .map_err(|error| Error::Store(format!("UI patch task failed: {error}")))
+        .and_then(|result| result);
+        if let Err(error) = patch_result {
+            tracing::warn!(%error, "could not apply PrismGate UI patch to Grok Build");
+        }
         self.start_ui_patch_watcher(backend_addr).await;
-        result.map(|_| ())
+        Ok(())
     }
 
     pub async fn disable(&self) -> Result<()> {
@@ -443,12 +393,10 @@ impl CursorHarness {
         });
     }
 
-    async fn stop_ui_patch_watcher(&self) -> bool {
-        let Some((_, token)) = self.inner.ui_patch_watch.lock().await.take() else {
-            return false;
-        };
-        token.cancel();
-        true
+    async fn stop_ui_patch_watcher(&self) {
+        if let Some((_, token)) = self.inner.ui_patch_watch.lock().await.take() {
+            token.cancel();
+        }
     }
 }
 
