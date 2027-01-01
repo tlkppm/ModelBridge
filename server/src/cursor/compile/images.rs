@@ -155,16 +155,21 @@ impl Attachment<'_> {
 
     fn playback_path(&self) -> Option<String> {
         let mime = self.selection.mime.split(';').next()?.trim();
-        if matches!(self.kind, Kind::Image)
-            || !(mime.is_empty()
-                || mime.eq_ignore_ascii_case("application/octet-stream")
-                || mime
-                    .get(..6)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("video/")))
-        {
+        if matches!(self.kind, Kind::Image) {
             return None;
         }
-        local_video_path(self.selection.path)
+        let path = local_video_path(self.selection.path)?;
+        let playable = path_mime(&path).is_some_and(|kind| {
+            matches!(
+                kind,
+                "video/mp4" | "video/webm" | "video/quicktime" | "video/x-m4v" | "video/ogg"
+            )
+        });
+        let explicit_video = mime
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("video/"));
+        let untyped = mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream");
+        (playable && (explicit_video || untyped)).then_some(path)
     }
 
     async fn resolve(&self, blobs: &BlobSynchronizer) -> Result<ContentPart> {
@@ -237,8 +242,16 @@ fn selected_file(data: Vec<u8>, hint: &str, filename: &str) -> Option<ContentPar
     file_from_bytes(data, hint, Some(filename))
 }
 
+fn is_windows_drive_path(path: &str) -> bool {
+    path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path.get(1..3) == Some(":/")
+}
+
 fn local_video_path(path: &str) -> Option<String> {
-    let mut path = path.trim().replace('\\', "/");
+    let normalized = path.trim().replace('\\', "/");
+    let path = normalized
+        .strip_prefix('/')
+        .filter(|stripped| is_windows_drive_path(stripped))
+        .unwrap_or(normalized.as_str());
     if path.is_empty()
         || path.len() > 4096
         || path.contains("://")
@@ -250,15 +263,10 @@ fn local_video_path(path: &str) -> Option<String> {
     {
         return None;
     }
-    let windows_drive = path.as_bytes().get(1) == Some(&b':');
-    if windows_drive {
-        if path.chars().any(|ch| ch.is_whitespace() || !ch.is_ascii()) {
-            path.insert(0, '/');
-        }
-    } else if !path.starts_with('/') {
+    if !is_windows_drive_path(path) && !path.starts_with('/') {
         return None;
     }
-    Some(path)
+    Some(path.to_string())
 }
 
 #[cfg(test)]
@@ -273,13 +281,27 @@ mod tests {
         );
         assert_eq!(
             local_video_path(r"D:\桌面\综合文件\示例 (1).mp4").as_deref(),
-            Some("/D:/桌面/综合文件/示例 (1).mp4")
+            Some("D:/桌面/综合文件/示例 (1).mp4")
         );
+        assert_eq!(
+            local_video_path("/D:/桌面/综合文件/示例 (1).mp4").as_deref(),
+            Some("D:/桌面/综合文件/示例 (1).mp4")
+        );
+        for kept in [
+            "/Users/demo/Movies/示例 (1).mp4",
+            "/home/demo/Videos/demo.mp4",
+            "/a:clips/demo.mp4",
+        ] {
+            assert_eq!(local_video_path(kept).as_deref(), Some(kept), "{kept}");
+        }
         for rejected in [
             "https://example.invalid/a.mp4",
             r"\\server\share\a.mp4",
+            "//:/share/demo.mp4",
             "../a.mp4",
             "relative.mp4",
+            "D:clips/demo.mp4",
+            "1:/demo.mp4",
             "D:/a.mp4?token=1",
         ] {
             assert!(local_video_path(rejected).is_none(), "{rejected}");

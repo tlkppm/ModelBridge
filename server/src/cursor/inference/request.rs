@@ -212,7 +212,7 @@ fn with_native_video_guidance(name: &str, mut description: String) -> String {
         return description;
     }
     description.push_str(
-        "\nGrok Build cannot read video files with Read. When the user asks to show a local video, use its verified absolute path in <video src=\"PATH\" controls></video>. Use forward slashes. If a Windows path contains spaces or non-ASCII characters, prefix the drive with a slash, for example <video src=\"/D:/目录/文件.mp4\" controls></video>. Do not claim the video was read or played unless that element is shown.",
+        "\nGrok Build cannot read video files with Read. When the user asks to show a local video, use its verified absolute path in <video src=\"PATH\" controls></video>. Use forward slashes. On Windows use a bare drive, for example <video src=\"D:/目录/文件.mp4\" controls></video>, and never prefix it with a slash. On macOS and Linux keep the leading slash. Do not claim the video was read or played unless that element is shown.",
     );
     description
 }

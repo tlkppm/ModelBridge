@@ -40,7 +40,7 @@ impl Provider for ImagePreviewProvider {
                 );
                 if !tool.description.contains("<video") {
                     tool.description.push_str(
-                        "\nDo not use Read for a video. Show a requested local video with <video src=\"PATH\" controls></video>. Use forward slashes, and prefix a Windows drive with a slash when the path contains spaces or non-ASCII characters.",
+                        "\nDo not use Read for a video. Show a requested local video with <video src=\"PATH\" controls></video>. Use forward slashes. On Windows use a bare drive such as D:/目录/文件.mp4 and never prefix it with a slash. On macOS and Linux keep the leading slash.",
                     );
                 }
             }
