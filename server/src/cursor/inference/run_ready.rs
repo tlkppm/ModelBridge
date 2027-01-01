@@ -152,8 +152,28 @@ pub async fn build_run_ready(
     plugins: Option<&PluginRegistry>,
     local_rules_dir: Option<&Path>,
 ) -> Result<RunInferenceRunReady> {
+    build_run_ready_for_modes(
+        requested,
+        resolved,
+        store,
+        plugins,
+        local_rules_dir,
+        [None, None],
+    )
+    .await
+}
+
+pub(super) async fn build_run_ready_for_modes(
+    requested: &InferenceRequestedModel,
+    resolved: &ResolvedInferenceModel,
+    store: &Store,
+    plugins: Option<&PluginRegistry>,
+    local_rules_dir: Option<&Path>,
+    modes: [Option<&str>; 2],
+) -> Result<RunInferenceRunReady> {
     let policies = collect_subagent_policies(resolved, store, plugins).await?;
-    let prompt_model_metadata = build_prompt_metadata(requested, resolved, policies);
+    let mut prompt_model_metadata = build_prompt_metadata(requested, resolved, policies);
+    include_client_modes(&mut prompt_model_metadata.agent_mode_configs, modes);
     let non_file_rules = load_non_file_rules(local_rules_dir);
     let agent_token_limit = resolved.context_window_tokens.min(i32::MAX as u64) as i32;
     let max_prompt_chars =
@@ -164,9 +184,7 @@ pub async fn build_run_ready(
     fingerprint.update(b":");
     fingerprint.update(resolved.display_name.as_bytes());
     fingerprint.update(b":");
-    fingerprint.update(prompt_model_metadata.vendor.as_bytes());
-    fingerprint.update(b":");
-    fingerprint.update(prompt_model_metadata.prompt_version.as_bytes());
+    fingerprint.update(prost::Message::encode_to_vec(&prompt_model_metadata));
     for rule in &non_file_rules {
         fingerprint.update(b":rule:");
         fingerprint.update(rule.full_path.as_bytes());
@@ -403,8 +421,29 @@ fn build_prompt_metadata(
         enable_semantic_search: Some(false),
         smart_mode_classifier_mode: Some(false),
         smart_mode_classifier_shadow_mode: Some(false),
-        stamp_image_content_sha256: Some(false),
+        stamp_image_content_sha256: Some(true),
         ..Default::default()
+    }
+}
+
+fn include_client_modes(configs: &mut Vec<RunInferenceAgentModeConfig>, modes: [Option<&str>; 2]) {
+    for mode in modes.into_iter().flatten().map(str::trim) {
+        let id = if mode == "ask" { "chat" } else { mode };
+        if id.is_empty()
+            || id == "unspecified"
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            || configs.iter().any(|config| config.mode_id == id)
+        {
+            continue;
+        }
+        configs.push(RunInferenceAgentModeConfig {
+            mode_id: id.into(),
+            enable_ask_question_tool: false,
+            switch_mode_tool_config: None,
+        });
     }
 }
 

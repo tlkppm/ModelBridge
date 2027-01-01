@@ -316,18 +316,6 @@
         }
       ]
     },
-    "05da5680b228369a": {
-      "source": "已开启原生本地循环（RunInference），请重载 Grok Build 窗口使其生效",
-      "kind": "text",
-      "placeholders": [],
-      "refs": [
-        {
-          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 43,
-          "column": 13
-        }
-      ]
-    },
     "05daae8e40caaf11": {
       "source": "复用接口地址、API Key 与自定义请求头，修改后将同步更新关联模型",
       "kind": "text",
@@ -738,7 +726,7 @@
       "refs": [
         {
           "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 63,
+          "line": 72,
           "column": 44
         }
       ]
@@ -1098,6 +1086,18 @@
           "file": "features/models/CursorModelEditor.tsx",
           "line": 416,
           "column": 28
+        }
+      ]
+    },
+    "158d66939a36ca1a": {
+      "source": "Grok Build 运行设置格式无效。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
+          "line": 13,
+          "column": 21
         }
       ]
     },
@@ -1536,6 +1536,18 @@
         }
       ]
     },
+    "1e7f6ee01e6c012e": {
+      "source": "开启后，Grok Build 自行展示消息、图片和工具卡片。PrismGate 不对客户端脚本和界面应用补丁，不改写工具说明或历史结果，也不自动插入图片 Markdown。关闭后恢复额外的正文预览、用量显示和关于页增强。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
+          "line": 123,
+          "column": 18
+        }
+      ]
+    },
     "1e8e9c4f10846cfb": {
       "source": "复制群号失败：{error}",
       "kind": "template",
@@ -1896,6 +1908,23 @@
           "file": "features/calls/CallsPage.tsx",
           "line": 159,
           "column": 33
+        }
+      ]
+    },
+    "284e959e2dbea2fb": {
+      "source": "由 Grok Build 原生展示",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
+          "line": 120,
+          "column": 18
+        },
+        {
+          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
+          "line": 129,
+          "column": 26
         }
       ]
     },
@@ -2379,18 +2408,6 @@
           "file": "features/models/CursorPresetChips.tsx",
           "line": 39,
           "column": 12
-        }
-      ]
-    },
-    "32087576f964ff3c": {
-      "source": "已切回经典网关循环（AgentService），请重载 Grok Build 窗口使其生效",
-      "kind": "text",
-      "placeholders": [],
-      "refs": [
-        {
-          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 44,
-          "column": 13
         }
       ]
     },
@@ -4643,7 +4660,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 687,
+          "line": 688,
           "column": 43
         }
       ]
@@ -5017,6 +5034,18 @@
         }
       ]
     },
+    "6eb3b49069d0356f": {
+      "source": "设置已保存，请完全重启 Grok Build 使其生效。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
+          "line": 54,
+          "column": 22
+        }
+      ]
+    },
     "6f8d507edc0f4e96": {
       "source": "暂无匹配模型",
       "kind": "text",
@@ -5295,7 +5324,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 683,
+          "line": 684,
           "column": 43
         }
       ]
@@ -5559,7 +5588,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 607,
+          "line": 608,
           "column": 21
         }
       ]
@@ -6516,6 +6545,18 @@
         }
       ]
     },
+    "96791e51755f027c": {
+      "source": "开启后，Grok Build 客户端本地代理引擎会直接组装官方最新提示词、模式、用户规则、技能与子代理，并经由 PrismGate 转发给 BYOK 模型，同时本地接管联网搜索、网页抓取与图片生成。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
+          "line": 103,
+          "column": 16
+        }
+      ]
+    },
     "979a332955c855bf": {
       "source": "详情",
       "kind": "text",
@@ -7451,12 +7492,12 @@
       "refs": [
         {
           "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 91,
+          "line": 100,
           "column": 16
         },
         {
           "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 100,
+          "line": 109,
           "column": 24
         }
       ]
@@ -7470,18 +7511,6 @@
           "file": "features/settings/AppLifecycleSettingsCard.tsx",
           "line": 209,
           "column": 47
-        }
-      ]
-    },
-    "ada2d3de7c20fc92": {
-      "source": "开启后，Grok Build 客户端本地代理引擎会直接组装官方最新提示词、模式、用户规则、技能与子代理，并经由 PrismGate 转发给 BYOK 模型，同时本地接管联网搜索、网页抓取与图片生成。切换后需在 Grok Build 中执行重载窗口生效。",
-      "kind": "text",
-      "placeholders": [],
-      "refs": [
-        {
-          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 94,
-          "column": 16
         }
       ]
     },
@@ -7982,7 +8011,7 @@
         },
         {
           "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 72,
+          "line": 81,
           "column": 20
         },
         {
@@ -9026,7 +9055,7 @@
       "refs": [
         {
           "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 63,
+          "line": 72,
           "column": 67
         }
       ]
@@ -9182,6 +9211,18 @@
           "file": "features/settings/CommitSettingsCard.tsx",
           "line": 157,
           "column": 22
+        }
+      ]
+    },
+    "d8c60f8eb25168a0": {
+      "source": "未能保存 Grok Build 运行设置，请重试。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
+          "line": 52,
+          "column": 25
         }
       ]
     },
@@ -10327,6 +10368,18 @@
         }
       ]
     },
+    "f27367c56a5b6602": {
+      "source": "修改以上设置后，需完全重启 Grok Build 才能生效。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/CursorRuntimeSettingsCard.tsx",
+          "line": 138,
+          "column": 12
+        }
+      ]
+    },
     "f2bb26c3cf351e5b": {
       "source": "复制网关信息失败：{error}",
       "kind": "template",
@@ -10935,7 +10988,7 @@
       "refs": [
         {
           "file": "features/settings/CursorRuntimeSettingsCard.tsx",
-          "line": 59,
+          "line": 68,
           "column": 14
         }
       ]

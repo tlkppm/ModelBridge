@@ -37,7 +37,9 @@ use crate::{
 use super::{
     request::{build_model_invocation, ReplayStateCache},
     response::stream_provider_invocation,
-    run_ready::{build_run_ready, resolve_model, resolve_subagent_models, ResolvedInferenceModel},
+    run_ready::{
+        build_run_ready_for_modes, resolve_model, resolve_subagent_models, ResolvedInferenceModel,
+    },
 };
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -392,7 +394,15 @@ async fn handle_run_request(
         "local_inference_byok",
         Some(&resolved.model_hash),
     );
-    let ready = build_run_ready(requested, &resolved, store, plugins, local_rules_dir).await?;
+    let ready = build_run_ready_for_modes(
+        requested,
+        &resolved,
+        store,
+        plugins,
+        local_rules_dir,
+        [req.agent_mode.as_deref(), req.turn_agent_mode.as_deref()],
+    )
+    .await?;
     if !emitter.emit_message(ServerPayload::RunReady(Box::new(ready))) {
         return Err(Error::Protocol(
             "failed to emit RunInferenceRunReady on closed output".into(),

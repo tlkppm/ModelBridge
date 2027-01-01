@@ -12,7 +12,7 @@ use crate::{
             normalize_tool_schema, prost_struct_to_json, prost_value_to_json, InferenceAgentTool,
             InferenceContentPart, InferenceCoreMessage, InferenceCursorOptions, InferenceFilePart,
             InferenceImagePart, InferenceModelConfig, InferenceProviderOptions,
-            InferenceReasoningPart, InferenceToolCall, InferenceToolResultPart,
+            InferenceReasoningPart, InferenceTextPart, InferenceToolCall, InferenceToolResultPart,
             RunInferenceInvokeModel, MAX_DECOMPRESSED_REQUEST_BYTES, ROLE_ASSISTANT, ROLE_SYSTEM,
             ROLE_TOOL, ROLE_USER,
         },
@@ -247,6 +247,49 @@ fn is_image_file(file: &InferenceFilePart) -> bool {
         || (data.is_empty() && has_image_metadata(&file.provider_options))
 }
 
+fn separate_user_image_labels(messages: &mut [InferenceCoreMessage]) {
+    use inference_content_part::Part;
+    for message in messages
+        .iter_mut()
+        .filter(|message| message.role == ROLE_USER)
+    {
+        let Some(inference_core_message::Content::Parts(parts)) = &mut message.content else {
+            continue;
+        };
+        let has_digest = |text: &InferenceTextPart| {
+            cursor_options(&text.provider_options)
+                .and_then(|info| info.image_content_sha256.as_deref())
+                .is_some_and(|digest| !digest.trim().is_empty())
+        };
+        let Some(first) = parts
+            .parts
+            .iter()
+            .position(|item| matches!(&item.part, Some(Part::Text(text)) if has_digest(text)))
+        else {
+            continue;
+        };
+        for mut item in parts.parts.split_off(first) {
+            let text = match &mut item.part {
+                Some(Part::Text(text)) if has_digest(text) => text,
+                _ => {
+                    parts.parts.push(item);
+                    continue;
+                }
+            };
+            let image = InferenceImagePart {
+                provider_options: text.provider_options.take(),
+                ..Default::default()
+            };
+            if !text.text.is_empty() && text.text != IMAGE_PLACEHOLDER {
+                parts.parts.push(item);
+            }
+            parts.parts.push(InferenceContentPart {
+                part: Some(Part::Image(image)),
+            });
+        }
+    }
+}
+
 fn visit_parts_newest_first(
     messages: &mut [InferenceCoreMessage],
     mut visit: impl FnMut(&mut inference_content_part::Part),
@@ -279,7 +322,7 @@ fn referenced_image(part: &inference_content_part::Part) -> Option<BlobId> {
     let (data, options) = match part {
         Part::Image(image) => (&image.data, &image.provider_options),
         Part::File(file) if is_image_file(file) => (&file.data, &file.provider_options),
-        Part::Text(text) if text.text == IMAGE_PLACEHOLDER => {
+        Part::Text(text) if text.text.is_empty() || text.text == IMAGE_PLACEHOLDER => {
             return blob_key(
                 cursor_options(&text.provider_options)?
                     .image_content_sha256
@@ -300,6 +343,7 @@ fn referenced_image(part: &inference_content_part::Part) -> Option<BlobId> {
 
 fn resolve_image_references(messages: &mut [InferenceCoreMessage], mut remaining: usize) {
     use inference_content_part::Part;
+    separate_user_image_labels(messages);
     let mut wanted = std::collections::HashSet::new();
     visit_parts_newest_first(messages, |part| {
         if let Some(id) = referenced_image(part) {
@@ -375,8 +419,14 @@ fn convert_content_parts(
             .and_then(|options| options.image_descriptions.get(&(index as i32)))
             .map(String::as_str);
         let (converted, options) = match &part.part {
+            None if current => {
+                return Err(Error::Protocol(format!(
+                    "Grok Build sent unsupported message content in part {}. Check for a PrismGate update or attach the file again.",
+                    index + 1
+                )));
+            }
             Some(Part::Text(text))
-                if text.text == IMAGE_PLACEHOLDER
+                if (text.text.is_empty() || text.text == IMAGE_PLACEHOLDER)
                     && (has_image_metadata(&text.provider_options) || tool_caption.is_some()) =>
             {
                 (None, &text.provider_options)
@@ -619,7 +669,83 @@ fn project_tool_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cursor::protocol::inference::InferenceTextPart;
+
+    #[test]
+    fn native_image_references_keep_user_labels_when_client_wording_changes() {
+        use crate::cursor::protocol::inference::InferenceContentParts;
+        use inference_content_part::Part;
+        let bytes = b"GIF89a";
+        let reference = |label: &str| InferenceContentPart {
+            part: Some(Part::Text(InferenceTextPart {
+                text: label.into(),
+                provider_options: Some(InferenceProviderOptions {
+                    cursor: Some(InferenceCursorOptions {
+                        image_content_sha256: Some(hex::encode(BlobId::digest(bytes).as_bytes())),
+                        ..Default::default()
+                    }),
+                }),
+            })),
+        };
+        let mut messages = [InferenceCoreMessage {
+            role: ROLE_USER,
+            content: Some(inference_core_message::Content::Parts(
+                InferenceContentParts {
+                    parts: vec![
+                        reference("Look here"),
+                        InferenceContentPart {
+                            part: Some(Part::Image(InferenceImagePart {
+                                data: STANDARD.encode(bytes),
+                                ..Default::default()
+                            })),
+                        },
+                        reference(""),
+                    ],
+                },
+            )),
+            ..Default::default()
+        }];
+        resolve_image_references(&mut messages, MAX_DECOMPRESSED_REQUEST_BYTES);
+        let image = ContentPart::Image {
+            mime_type: "image/gif".into(),
+            data: bytes.to_vec(),
+        };
+        assert_eq!(
+            extract_user_parts(&messages[0], true).unwrap(),
+            [
+                ContentPart::Text {
+                    text: "Look here".into()
+                },
+                image.clone(),
+                image.clone(),
+                image,
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_current_content_reports_an_error_without_discarding_history() {
+        use prost::Message;
+        let unknown = InferenceContentPart::decode([0x22, 0x02, 0x08, 0x01].as_slice()).unwrap();
+        let parts = [
+            unknown,
+            InferenceContentPart {
+                part: Some(inference_content_part::Part::Text(InferenceTextPart {
+                    text: "kept".into(),
+                    ..Default::default()
+                })),
+            },
+        ];
+        let error = convert_content_parts(&parts, true, None).unwrap_err();
+        assert!(
+            matches!(error, Error::Protocol(message) if message.contains("unsupported message content"))
+        );
+        assert_eq!(
+            convert_content_parts(&parts, false, None).unwrap(),
+            [ContentPart::Text {
+                text: "kept".into()
+            }]
+        );
+    }
 
     #[test]
     fn missing_current_image_is_rejected_and_history_keeps_its_text() {

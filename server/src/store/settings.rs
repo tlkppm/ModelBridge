@@ -40,12 +40,21 @@ pub struct ExternalApiSettings {
 pub struct CursorRuntimeSettings {
     #[serde(default = "default_true")]
     pub local_loop_enabled: bool,
+    #[serde(default = "default_true")]
+    pub native_presentation: bool,
+}
+
+impl CursorRuntimeSettings {
+    pub(crate) fn uses_native_presentation(self) -> bool {
+        self.local_loop_enabled && self.native_presentation
+    }
 }
 
 impl Default for CursorRuntimeSettings {
     fn default() -> Self {
         Self {
             local_loop_enabled: true,
+            native_presentation: true,
         }
     }
 }

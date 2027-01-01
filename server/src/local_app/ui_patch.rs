@@ -17,8 +17,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{config::managed_data_dir, Error, Result};
 
-const PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V5__";
-const LEGACY_PATCH_MARKERS: [&str; 4] = [
+const PATCH_MARKER: &str = "__PRISMGATE_UI_PATCH_V6__";
+const LEGACY_PATCH_MARKERS: [&str; 5] = [
+    "__PRISMGATE_UI_PATCH_V5__",
     "__PRISMGATE_UI_PATCH_V4__",
     "__PRISMGATE_UI_PATCH_V3__",
     "__PRISMGATE_UI_PATCH_V2__",
@@ -847,35 +848,65 @@ fn restore_app_dir_with_backup(app_dir: &Path, backup_root: &Path) -> Result<boo
     }
 
     let manifest = read_manifest(backup_root);
+    let product_path = app_dir.join(PRODUCT_JSON_NAME);
+    let product = extract_product_meta(&fs::read_to_string(&product_path)?);
+    if (product.version.is_none() && product.commit.is_none())
+        || product.version != manifest.product_version
+        || product.commit != manifest.product_commit
+        || product.workbench_checksum != manifest.patched_workbench_checksum
+    {
+        tracing::debug!("skipping UI backup from a different Grok Build installation");
+        return Ok(false);
+    }
     let mut targets: BTreeSet<String> = manifest.files.into_iter().collect();
     targets.insert(WORKBENCH_REL_PATH.to_owned());
     targets.remove(PRODUCT_JSON_NAME);
 
-    let mut restored_any = false;
-    let mut workbench_restored = false;
+    let mut restore = Vec::new();
     for rel_path in targets {
+        if !matches!(
+            rel_path.as_str(),
+            WORKBENCH_REL_PATH
+                | GLASS_WORKBENCH_REL_PATH
+                | AGENT_HOST_DAEMON_REL_PATH
+                | MOLTEN_INDEX_HTML_REL
+                | MOLTEN_POPOUT_HTML_REL
+        ) && !rel_path
+            .strip_prefix(MOLTEN_ASSETS_REL)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .is_some_and(|name| name.ends_with(".js") && !name.contains(['/', '\\', ':']))
+        {
+            return Err(Error::Config(
+                "unexpected file in Grok Build UI backup".into(),
+            ));
+        }
         let backup_path = backup_file_path(backup_root, &rel_path);
         let target_path = app_dir.join(&rel_path);
-        if !backup_path.is_file() || !target_path.is_file() {
+        if !target_path.is_file() || !file_has_any_marker(&target_path) {
             continue;
         }
-        if file_has_any_marker(&target_path) {
-            replace_file(&target_path, &fs::read(&backup_path)?)?;
-            restored_any = true;
-            if rel_path == WORKBENCH_REL_PATH {
-                workbench_restored = true;
+        if !backup_path.is_file() || file_has_any_marker(&backup_path) {
+            return Err(Error::Config(format!(
+                "missing original Grok Build backup for {rel_path}"
+            )));
+        }
+        restore.push((target_path, backup_path));
+        if rel_path == WORKBENCH_REL_PATH {
+            let product_backup = backup_file_path(backup_root, PRODUCT_JSON_NAME);
+            let original = extract_product_meta(&fs::read_to_string(&product_backup)?);
+            if original.version != product.version || original.commit != product.commit {
+                return Err(Error::Config(
+                    "Grok Build product backup version mismatch".into(),
+                ));
             }
+            restore.push((product_path.clone(), product_backup));
         }
     }
 
-    if workbench_restored {
-        let product_backup = backup_file_path(backup_root, PRODUCT_JSON_NAME);
-        let product_target = app_dir.join(PRODUCT_JSON_NAME);
-        if product_backup.is_file() && product_target.is_file() {
-            replace_file(&product_target, &fs::read(&product_backup)?)?;
-        }
+    let restored_any = !restore.is_empty();
+    for (target, backup) in restore {
+        replace_file(&target, &fs::read(backup)?)?;
     }
-
     if restored_any {
         tracing::info!(
             app_dir = %app_dir.display(),
@@ -1422,7 +1453,7 @@ fn apply_agent_host_daemon_patch(source: &str) -> (String, PatchReport) {
         let ctx = caps.name("ctx")?.as_str();
         let proc_var = caps.name("proc")?.as_str();
         Some(format!(
-            r#"else if({img}.dataOrBlobId?.case==="blobId"){{if({bid}={img}.dataOrBlobId.value,{data}=await {store}.getBlob({ctx},{bid}),!{data}){data}=await globalThis.__prismGateDaemonRecoverImage({img},{bid},{store},{ctx});if(!{data})return{{selectedImage:void 0,imgData:void 0,mimeType:"image/png",imageFilePath:void 0}};{proc_var}={img}}}"#
+            r#"else if({img}.dataOrBlobId?.case==="blobId"){{if({bid}={img}.dataOrBlobId.value,{data}=await {store}.getBlob({ctx},{bid}),!{data}?.byteLength){data}=await globalThis.__prismGateDaemonRecoverImage({img},{bid},{store},{ctx});{proc_var}={img}}}"#
         ))
     })
     .is_some();
@@ -1446,7 +1477,6 @@ fn build_daemon_runtime_snippet() -> String {
 const __PG_MARKER=__MARKER__;
 if(globalThis.__prismGateDaemonPatchLoaded===__PG_MARKER)return;
 globalThis.__prismGateDaemonPatchLoaded=__PG_MARKER;
-const __pgFsPromises=(()=>{try{return typeof require==="function"?require("node:fs/promises"):null}catch{return null}})();
 globalThis.__prismGateDaemonSanitizeBgContext=function(sc){
 if(sc&&typeof sc==="object"){
 if(Array.isArray(sc.selectedImages))sc.selectedImages=[];
@@ -1456,19 +1486,14 @@ if(Array.isArray(sc.selectedDocuments))sc.selectedDocuments=[];
 return sc;
 };
 globalThis.__prismGateDaemonRecoverImage=async function(selectedImg,imgBlobId,blobStore,ctx){
-try{
-const p=selectedImg&&typeof selectedImg.path==="string"?selectedImg.path.trim():"";
-if(!p||!__pgFsPromises)return void 0;
-const buf=await __pgFsPromises.readFile(p);
-if(!buf||buf.byteLength===0)return void 0;
-const bytes=new Uint8Array(buf);
-try{
-if(blobStore&&typeof blobStore.setBlobLocallyOnly==="function"&&imgBlobId&&imgBlobId.byteLength>0){
-await blobStore.setBlobLocallyOnly(ctx,imgBlobId,bytes);
-}
-}catch{}
-return bytes;
-}catch{return void 0}
+const missing="Cannot read the attached image. Please attach it again.";
+if(imgBlobId?.byteLength!==32||selectedImg?.dataOrBlobId?.case!=="blobId"||!globalThis.crypto?.subtle)throw new Error(missing);
+await new Promise(resolve=>setTimeout(resolve,100));
+const data=await blobStore.getBlob(ctx,imgBlobId);
+if(!data?.byteLength||data.byteLength>67108864)throw new Error(missing);
+const digest=new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",data));
+if(!digest.every((byte,index)=>byte===imgBlobId[index]))throw new Error(missing);
+return data;
 };
 })();
 "#;
@@ -2440,6 +2465,11 @@ mod tests {
             "globalThis.__prismGateDaemonRecoverImage(selectedImg,imgBlobId,blobStore,ctx)"
         ));
         assert!(!patched.contains(r#"throw new Error("Image not found")"#));
+        assert!(!patched.contains("readFile("));
+        assert!(!patched.contains("setBlobLocallyOnly("));
+        assert!(patched.contains("Please attach it again."));
+        assert!(patched.contains("blobStore.getBlob(ctx,imgBlobId)"));
+        assert!(has_any_marker("__PRISMGATE_UI_PATCH_V5__"));
         assert!(patched.ends_with(&format!(
             "globalThis.__prismGateDaemonPatchMarker=\"{PATCH_MARKER}\";\n"
         )));
@@ -2497,6 +2527,39 @@ mod tests {
             fs::read_to_string(app_dir.join(WORKBENCH_REL_PATH)).unwrap(),
             wb_v23
         );
+    }
+
+    #[test]
+    fn native_presentation_never_restores_an_old_build_over_an_upgrade() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        let backup = temp.path().join("backup");
+        let workbench = app.join(WORKBENCH_REL_PATH);
+        let product = app.join(PRODUCT_JSON_NAME);
+        let original = sample_workbench(["D", "GYi", "IC", "xds", "Umt", "x3d", "KCf", "Ols"]);
+        fs::create_dir_all(workbench.parent().unwrap()).unwrap();
+        fs::write(&workbench, &original).unwrap();
+        fs::write(
+            &product,
+            r#"{"version":"1","commit":"before","checksums":{}}"#,
+        )
+        .unwrap();
+        assert!(!restore_app_dir_with_backup(&app, &backup).unwrap());
+        assert!(!backup.exists());
+        apply_to_app_dir_with_backup(&app, &backup, "http://127.0.0.1:3000").unwrap();
+        let patched = fs::read(&workbench).unwrap();
+        let metadata = fs::read(&product).unwrap();
+        let mut upgraded: Value = serde_json::from_slice(&metadata).unwrap();
+        upgraded["commit"] = Value::String("after".into());
+        let updated = serde_json::to_vec(&upgraded).unwrap();
+        fs::write(&product, &updated).unwrap();
+        assert!(!restore_app_dir_with_backup(&app, &backup).unwrap());
+        assert_eq!(fs::read(&product).unwrap(), updated);
+        assert_eq!(fs::read(&workbench).unwrap(), patched);
+        fs::write(&product, metadata).unwrap();
+        assert!(restore_app_dir_with_backup(&app, &backup).unwrap());
+        assert_eq!(fs::read_to_string(&workbench).unwrap(), original);
+        assert!(!restore_app_dir_with_backup(&app, &backup).unwrap());
     }
 
     #[test]

@@ -6,7 +6,10 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::{BufMut, BytesMut};
-use prost::Message;
+use prost::{
+    encoding::{decode_key, skip_field, DecodeContext},
+    Message,
+};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -56,7 +59,7 @@ fn patch_upstream(
     local_loop_enabled: bool,
 ) -> Result<Response<Body>> {
     let (framed, payload) = unary_payload(&response.body)?;
-    let mut message = BootstrapStatsigResponse::decode(payload)?;
+    let message = BootstrapStatsigResponse::decode(payload)?;
     let mut config = serde_json::from_str::<Value>(&message.config)?;
     let retries_before = config
         .get("feature_gates")
@@ -78,8 +81,25 @@ fn patch_upstream(
         agent_host_local_loop_after = local_loop_enabled,
         "Cursor diagnostic: Statsig bootstrap prepared"
     );
-    message.config = serde_json::to_string(&config)?;
-    Ok(response.with_body(encode_unary(&message, framed)))
+    let updated = replace_config(payload, &config)?;
+    Ok(response.with_body(encode_unary(updated, framed)))
+}
+
+fn replace_config(mut payload: &[u8], config: &Value) -> Result<Vec<u8>> {
+    let mut output = BootstrapStatsigResponse {
+        config: serde_json::to_string(config)?,
+        ..Default::default()
+    }
+    .encode_to_vec();
+    while !payload.is_empty() {
+        let start = payload;
+        let (tag, wire_type) = decode_key(&mut payload)?;
+        skip_field(wire_type, tag, &mut payload, DecodeContext::default())?;
+        if tag != 1 {
+            output.extend_from_slice(&start[..start.len() - payload.len()]);
+        }
+    }
+    Ok(output)
 }
 
 fn local_response(local_loop_enabled: bool) -> Result<Response<Body>> {
@@ -148,17 +168,32 @@ fn configure_agent_gates(config: &mut Value, local_loop_enabled: bool) -> Result
         .as_object_mut()
         .ok_or_else(|| Error::Protocol("Statsig feature_gates must be an object".into()))?;
     for (name, enabled) in gate_values {
-        gates.insert(name.clone(), local_gate(&name, enabled));
+        match gates.get_mut(&name).and_then(Value::as_object_mut) {
+            Some(gate) => {
+                gate.insert("value".into(), Value::Bool(enabled));
+            }
+            None => {
+                gates.insert(name.clone(), local_gate(&name, enabled));
+            }
+        }
     }
     let dynamic_configs = root
         .entry("dynamic_configs")
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
         .ok_or_else(|| Error::Protocol("Statsig dynamic_configs must be an object".into()))?;
-    dynamic_configs.insert(
-        run_inference_ws_key.clone(),
-        local_dynamic_config(&run_inference_ws_key, json!({ "enabled": false })),
-    );
+    if let Some(value) = dynamic_configs
+        .get_mut(&run_inference_ws_key)
+        .and_then(|entry| entry.get_mut("value"))
+        .and_then(Value::as_object_mut)
+    {
+        value.insert("enabled".into(), Value::Bool(false));
+    } else {
+        dynamic_configs.insert(
+            run_inference_ws_key.clone(),
+            local_dynamic_config(&run_inference_ws_key, json!({ "enabled": false })),
+        );
+    }
     root.insert("has_updates".into(), Value::Bool(true));
     Ok(())
 }
@@ -236,8 +271,7 @@ fn unary_payload(body: &Bytes) -> Result<(bool, &[u8])> {
     Ok((true, &body[5..]))
 }
 
-fn encode_unary(message: &impl Message, framed: bool) -> Bytes {
-    let payload = message.encode_to_vec();
+fn encode_unary(payload: Vec<u8>, framed: bool) -> Bytes {
     if !framed {
         return Bytes::from(payload);
     }
@@ -275,13 +309,14 @@ mod tests {
                 "time": 123
             });
             config["feature_gates"][retries_key] = json!({ "value": false });
-            config["feature_gates"][loop_key] = json!({ "value": true });
+            config["feature_gates"][loop_key] = json!({ "value": true, "extension": "kept" });
             let ws_gate_key = statsig_key(&config, AGENT_WEBSOCKET_GATE);
             let win_http_mode_key = statsig_key(&config, AGENT_HOST_WINDOWS_HTTP_MODE_GATE);
             let ws_config_key = statsig_key(&config, RUN_INFERENCE_WEBSOCKET_CONFIG);
             config["feature_gates"][&ws_gate_key] = json!({ "value": true });
             config["feature_gates"][&win_http_mode_key] = json!({ "value": false });
-            config["dynamic_configs"][&ws_config_key] = json!({ "value": { "enabled": true } });
+            config["dynamic_configs"][&ws_config_key] =
+                json!({ "value": { "enabled": true, "extension": 42 } });
             let before = config.clone();
 
             configure_agent_gates(&mut config, false).unwrap();
@@ -311,6 +346,11 @@ mod tests {
 
             configure_agent_gates(&mut config, true).unwrap();
             assert_eq!(config["feature_gates"][loop_key]["value"], true, "{hash}");
+            assert_eq!(config["feature_gates"][loop_key]["extension"], "kept");
+            assert_eq!(
+                config["dynamic_configs"][&ws_config_key]["value"]["extension"],
+                42
+            );
             assert_eq!(config["feature_gates"][&ws_gate_key]["value"], false);
             assert_eq!(config["feature_gates"][&win_http_mode_key]["value"], true);
             assert_eq!(
@@ -334,6 +374,9 @@ mod tests {
                 config: config.to_string(),
                 generated_at_ms: 123,
             };
+            let mut upstream = message.encode_to_vec();
+            let extension = [0xa0, 0x06, 0x01, 0xaa, 0x06, 0x03, 0x08, 0x96, 0x01];
+            upstream.extend_from_slice(&extension);
             let mut headers = axum::http::HeaderMap::new();
             headers.insert(
                 header::CONTENT_TYPE,
@@ -344,7 +387,7 @@ mod tests {
                 proxy::BufferedResponse {
                     status: StatusCode::OK,
                     headers,
-                    body: encode_unary(&message, framed),
+                    body: encode_unary(upstream, framed),
                 },
                 false,
             )
@@ -360,6 +403,7 @@ mod tests {
             assert_eq!(body.len(), length);
             let (actual_framed, payload) = unary_payload(&body).unwrap();
             assert_eq!(actual_framed, framed);
+            assert!(payload.ends_with(&extension));
             let decoded = BootstrapStatsigResponse::decode(payload).unwrap();
             assert_eq!(decoded.generated_at_ms, message.generated_at_ms);
             let patched: Value = serde_json::from_str(&decoded.config).unwrap();

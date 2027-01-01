@@ -151,6 +151,7 @@ export interface CursorTtsSettings {
 
 export interface CursorRuntimeSettings {
   local_loop_enabled: boolean;
+  native_presentation: boolean;
 }
 
 export type ImageGenerationMode = "existing" | "independent";

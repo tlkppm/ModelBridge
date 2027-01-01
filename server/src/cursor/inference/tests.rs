@@ -108,6 +108,7 @@ struct MockProvider {
 #[derive(Clone)]
 enum MockMode {
     RichTurn,
+    TextReply,
     SlowCancellable,
 }
 
@@ -160,6 +161,15 @@ impl Provider for MockProvider {
                 ];
                 Box::pin(stream::iter(events))
             }
+            MockMode::TextReply => Box::pin(stream::iter([
+                Ok(ModelEvent::Start {
+                    model_call_id: invocation.call_id,
+                }),
+                Ok(ModelEvent::TextStart),
+                Ok(ModelEvent::TextDelta("Ready".into())),
+                Ok(ModelEvent::TextEnd),
+                Ok(ModelEvent::Done(FinishReason::Stop)),
+            ])),
             MockMode::SlowCancellable => Box::pin(async_stream::try_stream! {
                 yield ModelEvent::Start { model_call_id: invocation.call_id };
                 yield ModelEvent::TextStart;
@@ -283,6 +293,7 @@ async fn run_ready_satisfies_harness_invariants_and_subagent_resolution() {
     assert_eq!(meta.prompt_version, "latest");
     assert!(!meta.use_dsv3_harness);
     assert_eq!(meta.self_identity_name, "My Claude");
+    assert_eq!(meta.stamp_image_content_sha256, Some(true));
     assert_eq!(meta.agent_token_limit, Some(256_000));
     assert_eq!(
         meta.feature_flags
@@ -983,6 +994,168 @@ async fn cancel_invocation_aborts_in_flight_provider_stream() {
     handle.wait_closed().await;
 }
 
+#[test]
+fn native_presentation_defaults_to_the_client_and_respects_classic_sessions() {
+    for json in [r#"{}"#, r#"{"local_loop_enabled":true}"#] {
+        let settings: CursorRuntimeSettings = serde_json::from_str(json).unwrap();
+        assert_eq!(settings, CursorRuntimeSettings::default());
+        assert!(settings.uses_native_presentation());
+    }
+    let classic: CursorRuntimeSettings =
+        serde_json::from_str(r#"{"local_loop_enabled":false}"#).unwrap();
+    assert!(!classic.uses_native_presentation());
+    assert!(
+        serde_json::from_str::<CursorRuntimeSettings>(r#"{"native_presentation":"true"}"#).is_err()
+    );
+}
+
+#[tokio::test]
+async fn native_inference_leaves_tool_descriptions_history_and_display_to_the_client() {
+    use inference_stream_response::Response;
+    use run_inference_client_message::Message as Client;
+    use run_inference_server_message::Message as Server;
+
+    let (_dir, store) = test_store().await;
+    let model = store
+        .create_model(&sample_model_input("Local", "fixture", ModelType::OpenAi))
+        .await
+        .unwrap();
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let registry = TransportRegistry::new(
+        store.clone(),
+        Arc::new(MockProvider {
+            recorded: recorded.clone(),
+            mode: MockMode::TextReply,
+        }),
+        PromptCompiler::new(PromptAssets::embedded().unwrap()),
+    );
+    let original = r#"{"result":{"case":"success","value":{"filePath":"/work/assets/image.png"}}}"#;
+    let start = Client::RunRequest(RunInferenceRunRequest {
+        conversation_id: "presentation".into(),
+        agent_mode: Some("client-mode".into()),
+        turn_agent_mode: Some("client-mode".into()),
+        requested_model: Some(InferenceRequestedModel {
+            model_id: model.model_hash,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let invoke = Client::InvokeModel(RunInferenceInvokeModel {
+        invocation_id: "display".into(),
+        request: Some(InferenceStreamRequest {
+            tools: ["SendMessage", "GenerateImage", "NewClientTool"]
+                .map(|name| InferenceAgentTool {
+                    name: name.into(),
+                    description: format!("Native {name}"),
+                    ..Default::default()
+                })
+                .to_vec(),
+            messages: vec![InferenceCoreMessage {
+                role: ROLE_TOOL,
+                content: Some(inference_core_message::Content::ToolContent(
+                    InferenceToolResultContent {
+                        parts: vec![InferenceToolResultPart {
+                            tool_call_id: "generated".into(),
+                            tool_name: "GenerateImage".into(),
+                            result: Some(prost_types::Value {
+                                kind: Some(prost_types::value::Kind::StringValue(original.into())),
+                            }),
+                            ..Default::default()
+                        }],
+                    },
+                )),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    for native in [true, false] {
+        let handle = registry
+            .open_local_inference(if native { "native" } else { "enhanced" })
+            .await
+            .unwrap();
+        let mut rx = handle.subscribe();
+        store
+            .set_cursor_runtime_settings(CursorRuntimeSettings {
+                native_presentation: !native,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        for (seqno, message) in [start.clone(), invoke.clone()].into_iter().enumerate() {
+            let mut raw = RunInferenceClientMessage {
+                message: Some(message),
+                append_seq: seqno as u64 + 1,
+            }
+            .encode_to_vec();
+            raw.extend_from_slice(&[0xb0, 0x09, 0x01]);
+            handle.append(seqno as i64, Bytes::from(raw)).await.unwrap();
+        }
+        let mut live = String::new();
+        let mut saved = None;
+        let mut received_modes = false;
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let (_, payload) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+            match RunInferenceServerMessage::decode(payload).unwrap().message {
+                Some(Server::RunReady(ready)) => {
+                    let metadata = ready.prompt_model_metadata.unwrap();
+                    let mut modes = metadata
+                        .agent_mode_configs
+                        .iter()
+                        .filter(|row| row.mode_id == "client-mode");
+                    let mode = modes.next().expect("client mode echoed in run ready");
+                    assert!(modes.next().is_none());
+                    assert!(!mode.enable_ask_question_tool);
+                    assert!(mode.switch_mode_tool_config.is_none());
+                    received_modes = true;
+                }
+                Some(Server::InvocationResponse(response)) => match response
+                    .response
+                    .and_then(|part| part.response)
+                {
+                    Some(Response::TextPart(part)) => live.push_str(&part.text),
+                    Some(Response::ResponseInfo(info)) => saved = info.messages.into_iter().next(),
+                    _ => {}
+                },
+                Some(Server::InvocationEnd(end)) => {
+                    assert!(end.error.is_none());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        handle.disconnect();
+        handle.wait_closed().await;
+        assert!(received_modes);
+        let request = recorded.lock().unwrap().pop().unwrap().request;
+        assert_eq!(request.prompt.tools[2].name, "NewClientTool");
+        assert_eq!(request.prompt.tools[2].description, "Native NewClientTool");
+        let ProjectedContent::ToolResult(result) = &request.history[0].content else {
+            panic!("expected image result")
+        };
+        if native {
+            assert_eq!(request.prompt.tools[0].description, "Native SendMessage");
+            assert_eq!(result.content, original);
+            assert_eq!(live, "Ready");
+        } else {
+            assert!(request.prompt.tools[0].description.contains("Markdown"));
+            assert!(result.content.contains("Include this preview"));
+            assert_eq!(
+                live,
+                "Ready\n\n![Generated image](</work/assets/image.png>)"
+            );
+        }
+        let saved = saved.unwrap();
+        assert_eq!(saved.content.as_deref(), Some(live.as_str()));
+        assert_eq!(saved.assistant_text_parts.concat(), live);
+    }
+}
+
 #[tokio::test]
 async fn router_splits_byok_vs_official_run_inference_and_handles_side_rpcs_and_settings() {
     let (_dir, store) = test_store().await;
@@ -1001,6 +1174,7 @@ async fn router_splits_byok_vs_official_run_inference_and_handles_side_rpcs_and_
     let disabled = store
         .set_cursor_runtime_settings(CursorRuntimeSettings {
             local_loop_enabled: false,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -1015,6 +1189,7 @@ async fn router_splits_byok_vs_official_run_inference_and_handles_side_rpcs_and_
     let saved = store
         .set_cursor_runtime_settings(CursorRuntimeSettings {
             local_loop_enabled: true,
+            native_presentation: true,
         })
         .await
         .unwrap();

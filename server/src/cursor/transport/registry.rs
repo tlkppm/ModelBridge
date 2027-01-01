@@ -41,7 +41,7 @@ struct RegistryInner {
     health: Mutex<HashMap<String, HealthTransport>>,
     route_changed: Notify,
     store: Store,
-    provider: Arc<dyn Provider>,
+    native_provider: Arc<dyn Provider>,
     replay_cache: Arc<ReplayStateCache>,
     traces: CursorTraceService,
     web_cache: WebCache,
@@ -146,8 +146,6 @@ impl TransportRegistry {
         plugins: Option<PluginRegistry>,
         local_rules_dir: Option<std::path::PathBuf>,
     ) -> Self {
-        let provider: Arc<dyn Provider> =
-            Arc::new(super::image_previews::ImagePreviewProvider(provider));
         Self {
             inner: Arc::new(RegistryInner {
                 local: Mutex::new(HashMap::new()),
@@ -159,13 +157,15 @@ impl TransportRegistry {
                 traces: CursorTraceService::new(store.clone()),
                 conversations: ConversationRegistry::new(
                     store.clone(),
-                    provider.clone(),
+                    Arc::new(super::image_previews::ImagePreviewProvider(
+                        provider.clone(),
+                    )),
                     compiler,
                     web_cache.clone(),
                     local_rules_dir.clone(),
                 ),
                 store,
-                provider,
+                native_provider: provider,
                 replay_cache: Arc::new(ReplayStateCache::default()),
                 web_cache,
                 plugins,
@@ -276,6 +276,7 @@ impl TransportRegistry {
                 "local RunInference requires a nonempty request_id".into(),
             ));
         }
+        let settings = self.inner.store.cursor_runtime_settings().await?;
         let local = self.inner.local.lock().await;
         let mut local_inference = self.inner.local_inference.lock().await;
         let upstream = self.inner.upstream.lock().await;
@@ -296,10 +297,17 @@ impl TransportRegistry {
         let replaced = local_inference.remove(request_id);
         let trace = self.inner.traces.recorder(request_id);
         trace.resume();
+        let native_presentation = settings.uses_native_presentation();
+        let provider = if native_presentation {
+            self.inner.native_provider.clone()
+        } else {
+            self.inner.conversations.dependencies().provider.clone()
+        };
+        tracing::debug!(native_presentation, "opening Grok Build inference session");
         let handle = inference::spawn_session(
             request_id.to_owned(),
             self.inner.store.clone(),
-            self.inner.provider.clone(),
+            provider,
             self.inner.plugins.clone(),
             self.inner.local_rules_dir.clone(),
             self.inner.replay_cache.clone(),
