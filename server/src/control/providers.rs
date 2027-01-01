@@ -1,11 +1,11 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
 
 use crate::{
-    store::{ProviderConnection, ProviderConnectionInput},
+    store::{ProviderConnection, ProviderConnectionInput, Store},
     Result,
 };
 
@@ -28,10 +28,42 @@ fn known_gateway(name: &str, base_url: &str) -> bool {
     })
 }
 
-pub async fn gateway_setup(State(service): State<ControlService>) -> Result<Json<bool>> {
-    let store = service.store();
-    if !store.claim_gateway_setup().await?
-        || store.cpamc_auto_dismissed().await?
+#[derive(serde::Deserialize)]
+pub struct GatewaySetupQuery {
+    #[serde(default)]
+    welcome: bool,
+}
+
+pub async fn gateway_setup(
+    State(service): State<ControlService>,
+    Query(query): Query<GatewaySetupQuery>,
+) -> Result<Json<serde_json::Value>> {
+    let status = gateway_setup_status(service.store(), query.welcome).await?;
+    Ok(Json(status))
+}
+
+async fn gateway_setup_status(store: &Store, welcome: bool) -> Result<serde_json::Value> {
+    let first_visit = store.claim_gateway_setup().await?;
+    let suggest_gateway = first_visit
+        && match needs_gateway(store).await {
+            Ok(suggest) => suggest,
+            Err(error) if welcome => {
+                tracing::warn!(%error, "gateway detection failed during first launch");
+                false
+            }
+            Err(error) => return Err(error),
+        };
+    if welcome {
+        return Ok(serde_json::json!({
+            "first_visit": first_visit,
+            "suggest_gateway": suggest_gateway,
+        }));
+    }
+    Ok(suggest_gateway.into())
+}
+
+async fn needs_gateway(store: &Store) -> Result<bool> {
+    if store.cpamc_auto_dismissed().await?
         || store.magpie_auto_dismissed().await?
         || store
             .provider_connections()
@@ -45,10 +77,10 @@ pub async fn gateway_setup(State(service): State<ControlService>) -> Result<Json
             )
         })
     {
-        return Ok(Json(false));
+        return Ok(false);
     }
     let (cpamc, magpie) = tokio::join!(cpamc::is_present(), magpie::is_present());
-    Ok(Json(!cpamc && !magpie))
+    Ok(!cpamc && !magpie)
 }
 
 pub async fn list(State(service): State<ControlService>) -> Result<Json<Vec<ProviderConnection>>> {
@@ -88,6 +120,33 @@ pub async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn welcome_is_shown_once_even_when_installation_is_not_suggested() {
+        let store = Store::connect("sqlite::memory:").await.unwrap();
+        store.set_magpie_auto_dismissed(true).await.unwrap();
+        let first = gateway_setup_status(&store, true).await.unwrap();
+        assert_eq!(
+            first,
+            serde_json::json!({"first_visit": true, "suggest_gateway": false})
+        );
+        let repeat = gateway_setup_status(&store, true).await.unwrap();
+        assert_eq!(
+            repeat,
+            serde_json::json!({"first_visit": false, "suggest_gateway": false})
+        );
+        assert_eq!(gateway_setup_status(&store, false).await.unwrap(), false);
+    }
+
+    #[tokio::test]
+    async fn existing_gateway_setup_dismissal_survives_the_welcome_update() {
+        let store = Store::connect("sqlite::memory:").await.unwrap();
+        store.set_cpamc_auto_dismissed(true).await.unwrap();
+        assert_eq!(gateway_setup_status(&store, false).await.unwrap(), false);
+        let status = gateway_setup_status(&store, true).await.unwrap();
+        assert_eq!(status["first_visit"], false);
+        assert_eq!(status["suggest_gateway"], false);
+    }
 
     #[test]
     fn detects_saved_gateways_without_contacting_remote_servers() {
