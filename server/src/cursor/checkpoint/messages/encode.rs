@@ -204,21 +204,35 @@ fn wire_message_id(message: &ProjectedMessage) -> String {
     }
 }
 
+fn wire_part(part: &ContentPart, image_field: &str) -> Value {
+    match part {
+        ContentPart::Text { text } => json!({"type":"text", "text":text}),
+        ContentPart::Image { mime_type, data } => json!({
+            "type":"image", (image_field): STANDARD.encode(data), "mimeType":mime_type,
+        }),
+        ContentPart::File {
+            mime_type,
+            filename,
+            data,
+        } => {
+            let mut file =
+                json!({"type":"file", "mediaType":mime_type, "data":STANDARD.encode(data)});
+            if let Some(name) = filename
+                .as_deref()
+                .and_then(crate::model::attachment_filename)
+            {
+                file["filename"] = Value::String(name);
+            }
+            file
+        }
+    }
+}
+
 fn wire_content(content: &ProjectedContent, model: &str) -> Result<Value> {
     Ok(match content {
-        ProjectedContent::Parts(parts) => Value::Array(
-            parts
-                .iter()
-                .map(|part| match part {
-                    ContentPart::Text { text } => json!({"type":"text", "text":text}),
-                    ContentPart::Image { mime_type, data } => json!({
-                        "type":"image",
-                        "image": STANDARD.encode(data),
-                        "mimeType": mime_type,
-                    }),
-                })
-                .collect(),
-        ),
+        ProjectedContent::Parts(parts) => {
+            Value::Array(parts.iter().map(|part| wire_part(part, "image")).collect())
+        }
         ProjectedContent::Assistant {
             text,
             thinking,
@@ -257,12 +271,7 @@ fn wire_content(content: &ProjectedContent, model: &str) -> Result<Value> {
                 result
                     .provider_parts
                     .iter()
-                    .map(|part| match part {
-                        ContentPart::Text { text } => json!({"type":"text", "text":text}),
-                        ContentPart::Image { mime_type, data } => json!({
-                            "type":"image", "data":STANDARD.encode(data), "mimeType":mime_type,
-                        }),
-                    })
+                    .map(|part| wire_part(part, "data"))
                     .collect()
             };
             json!([{

@@ -505,7 +505,7 @@ fn contains_omittable_base64(value: &Value) -> bool {
         Value::String(text) => is_omittable_data_url(text) || has_embedded_binary_data_url(text),
         Value::Array(items) => items.iter().any(contains_omittable_base64),
         Value::Object(map) => {
-            if is_anthropic_base64_source(map) {
+            if is_anthropic_base64_source(map) || has_inline_audio(map) {
                 return true;
             }
             for (key, child) in map {
@@ -541,6 +541,14 @@ fn omit_base64_in_value(value: &mut Value) {
             }
         }
         Value::Object(map) => {
+            if has_inline_audio(map) {
+                if let Some(Value::String(data)) = map
+                    .get_mut("input_audio")
+                    .and_then(|audio| audio.get_mut("data"))
+                {
+                    *data = format!("[omitted audio payload, bytes={}]", data.len());
+                }
+            }
             if is_anthropic_base64_source(map) {
                 let media_type = map
                     .get("media_type")
@@ -567,6 +575,13 @@ fn omit_base64_in_value(value: &mut Value) {
         }
         _ => {}
     }
+}
+
+fn has_inline_audio(map: &serde_json::Map<String, Value>) -> bool {
+    map.get("input_audio")
+        .and_then(|audio| audio.get("data"))
+        .and_then(Value::as_str)
+        .is_some_and(|data| !data.is_empty() && !data.starts_with("[omitted "))
 }
 
 fn is_anthropic_base64_source(map: &serde_json::Map<String, Value>) -> bool {
@@ -733,6 +748,16 @@ fn summary_from_row(row: sqlx::sqlite::SqliteRow) -> Result<LlmCallSummary> {
 mod tests {
     use super::*;
     use crate::model::ProviderType;
+
+    #[test]
+    fn recorded_audio_omits_inline_data_without_changing_the_request() {
+        let body = serde_json::json!({"content":[{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"wav"}},{"type":"text", "text":"keep"}]});
+        let recorded = sanitize_recorded_request_body(&body);
+        assert_eq!(body["content"][0]["input_audio"]["data"], "UklGRg==");
+        assert!(!recorded.to_string().contains("UklGRg=="));
+        assert_eq!(recorded["content"][0]["input_audio"]["format"], "wav");
+        assert_eq!(recorded["content"][1]["text"], "keep");
+    }
 
     /// 插件模型不在 model_configs 中,调用记录必须照常落库并可按其稳定 ID 筛选。
     #[tokio::test]

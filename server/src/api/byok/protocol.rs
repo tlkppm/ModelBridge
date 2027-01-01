@@ -136,7 +136,8 @@ fn parse_parts(value: Option<&Value>) -> Result<Vec<ContentPart>> {
                 "text" | "input_text" | "output_text" => Ok(ContentPart::Text {
                     text: required_string(part, "text")?.into(),
                 }),
-                "image_url" | "input_image" | "image" => {
+                "image_url" | "input_image" | "image" | "file" | "input_file" | "input_audio"
+                | "document" => {
                     let url = part
                         .pointer("/image_url/url")
                         .or_else(|| part.get("image_url"))
@@ -163,11 +164,27 @@ fn parse_parts(value: Option<&Value>) -> Result<Vec<ContentPart>> {
                         .ok_or_else(|| Error::Protocol("invalid image data URL".into()))?;
                     let data = base64::engine::general_purpose::STANDARD
                         .decode(encoded)
-                        .map_err(|_| Error::Protocol("invalid base64 image".into()))?;
-                    Ok(ContentPart::Image {
-                        mime_type: mime_type.into(),
-                        data,
-                    })
+                        .map_err(|_| Error::Protocol("invalid base64 attachment".into()))?;
+                    if mime_type
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .starts_with("image/")
+                    {
+                        Ok(ContentPart::Image {
+                            mime_type: mime_type.into(),
+                            data,
+                        })
+                    } else {
+                        crate::cursor::protocol::media::file_from_bytes(
+                            data,
+                            mime_type,
+                            part.get("filename").and_then(Value::as_str),
+                        )
+                        .ok_or_else(|| Error::Protocol("invalid attachment".into()))
+                    }
                 }
                 _ => Err(Error::Protocol(format!("unsupported content type: {kind}"))),
             }

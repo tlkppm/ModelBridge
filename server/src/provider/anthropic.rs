@@ -427,7 +427,7 @@ fn anthropic_messages(messages: &[ProjectedMessage]) -> Result<Vec<Value>> {
                 let content = if result.provider_parts.is_empty() {
                     Value::String(result.content.clone())
                 } else {
-                    Value::Array(anthropic_parts(&Role::User, &result.provider_parts)?)
+                    Value::Array(anthropic_parts(&Role::Tool, &result.provider_parts)?)
                 };
                 let mut block = json!({
                     "type": "tool_result",
@@ -487,7 +487,7 @@ fn mark_cache_breakpoint(messages: &mut [Value]) {
     };
     for block in content.iter_mut().rev() {
         let kind = block.get("type").and_then(Value::as_str);
-        if !matches!(kind, Some("text" | "image" | "tool_result")) {
+        if !matches!(kind, Some("text" | "image" | "document" | "tool_result")) {
             continue;
         }
         if let Some(block) = block.as_object_mut() {
@@ -503,14 +503,35 @@ fn anthropic_parts(role: &Role, parts: &[ContentPart]) -> Result<Vec<Value>> {
         .filter_map(|part| match part {
             ContentPart::Text { text } if text.is_empty() => None,
             ContentPart::Text { text } => Some(Ok(json!({"type":"text", "text":text}))),
-            ContentPart::Image { mime_type, data } if *role == Role::User => Some(Ok(json!({
-                "type":"image",
-                "source":{
-                    "type":"base64",
-                    "media_type":mime_type,
-                    "data":STANDARD.encode(data),
-                },
-            }))),
+            ContentPart::File {
+                mime_type, data, ..
+            } if *role == Role::User
+                && mime_type.eq_ignore_ascii_case("application/pdf")
+                && !data.is_empty() =>
+            {
+                Some(Ok(json!({
+                    "type":"document",
+                    "source":{
+                        "type":"base64",
+                        "media_type":"application/pdf",
+                        "data":STANDARD.encode(data),
+                    },
+                })))
+            }
+            ContentPart::File { .. } => Some(Ok(json!({"type":"text", "text":part.file_notice()}))),
+            ContentPart::Image { mime_type, .. } if !mime_type.starts_with("image/") => {
+                Some(Ok(json!({"type":"text", "text":part.file_notice()})))
+            }
+            ContentPart::Image { mime_type, data } if matches!(role, Role::User | Role::Tool) => {
+                Some(Ok(json!({
+                    "type":"image",
+                    "source":{
+                        "type":"base64",
+                        "media_type":mime_type,
+                        "data":STANDARD.encode(data),
+                    },
+                })))
+            }
             ContentPart::Image { .. } => Some(Err(Error::Protocol(
                 "Anthropic only accepts images in user messages".into(),
             ))),
@@ -600,6 +621,62 @@ mod tests {
         model::{ModelSpec, ToolCallContent, ToolResultContent},
         provider::tests::{collect_sse, invocation, sse_events},
     };
+
+    #[test]
+    fn anthropic_encodes_only_user_pdfs_as_documents_and_preserves_tool_images() {
+        let pdf = ContentPart::File {
+            mime_type: "application/pdf".into(),
+            filename: Some("private/report.pdf".into()),
+            data: b"%PDF-1.7".to_vec(),
+        };
+        let video = ContentPart::File {
+            mime_type: "video/mp4".into(),
+            filename: None,
+            data: b"video bytes".to_vec(),
+        };
+        let mut messages = anthropic_messages(&[
+            ProjectedMessage {
+                message_id: "tool".into(),
+                role: Role::Tool,
+                content: ProjectedContent::ToolResult(ToolResultContent {
+                    call_id: "call".into(),
+                    name: "read".into(),
+                    content: String::new(),
+                    is_error: false,
+                    image: None,
+                    provider_parts: vec![
+                        pdf.clone(),
+                        ContentPart::Image {
+                            mime_type: "image/gif".into(),
+                            data: b"GIF89a".to_vec(),
+                        },
+                    ],
+                }),
+            },
+            ProjectedMessage {
+                message_id: "user".into(),
+                role: Role::User,
+                content: ProjectedContent::Parts(vec![video.clone(), pdf.clone()]),
+            },
+        ])
+        .unwrap();
+        assert_eq!(
+            messages[0]["content"],
+            json!([
+                {"type":"tool_result", "tool_use_id":"call", "content":[
+                    {"type":"text", "text":pdf.file_notice()},
+                    {"type":"image", "source":{"type":"base64", "media_type":"image/gif", "data":"R0lGODlh"}},
+                ]},
+                {"type":"text", "text":video.file_notice()},
+                {"type":"document", "source":{"type":"base64", "media_type":"application/pdf", "data":"JVBERi0xLjc="}},
+            ])
+        );
+        mark_cache_breakpoint(&mut messages);
+        assert_eq!(
+            messages[0]["content"][2]["cache_control"]["type"],
+            "ephemeral"
+        );
+    }
 
     #[test]
     fn saved_thinking_budget_is_used_only_for_fixed_mode() {

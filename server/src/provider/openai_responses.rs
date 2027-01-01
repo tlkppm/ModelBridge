@@ -462,7 +462,7 @@ fn responses_input(messages: &[ProjectedMessage]) -> Result<Vec<Value>> {
                 let output = if result.provider_parts.is_empty() {
                     Value::String(result.content.clone())
                 } else {
-                    Value::Array(responses_content(&result.provider_parts, "input_text")?)
+                    Value::Array(responses_content(&Role::Tool, &result.provider_parts)?)
                 };
                 input.push(json!({
                     "type": "function_call_output",
@@ -527,12 +527,7 @@ fn response_reasoning_input(item: &Value) -> Result<Value> {
 }
 
 fn push_responses_parts(input: &mut Vec<Value>, role: &Role, parts: &[ContentPart]) -> Result<()> {
-    let text_type = if *role == Role::Assistant {
-        "output_text"
-    } else {
-        "input_text"
-    };
-    let content = responses_content(parts, text_type)?;
+    let content = responses_content(role, parts)?;
     if !content.is_empty() {
         input.push(json!({
             "type":"message",
@@ -543,17 +538,47 @@ fn push_responses_parts(input: &mut Vec<Value>, role: &Role, parts: &[ContentPar
     Ok(())
 }
 
-fn responses_content(parts: &[ContentPart], text_type: &str) -> Result<Vec<Value>> {
+fn responses_content(role: &Role, parts: &[ContentPart]) -> Result<Vec<Value>> {
+    let text_type = if *role == Role::Assistant {
+        "output_text"
+    } else {
+        "input_text"
+    };
     parts
         .iter()
         .filter_map(|part| match part {
             ContentPart::Text { text } if text.is_empty() => None,
             ContentPart::Text { text } => Some(Ok(json!({"type":text_type, "text":text}))),
-            ContentPart::Image { mime_type, data } => Some(Ok(json!({
-                "type":"input_image",
-                "detail":"auto",
-                "image_url":format!("data:{mime_type};base64,{}", STANDARD.encode(data)),
-            }))),
+            ContentPart::Image { mime_type, data }
+                if matches!(role, Role::User | Role::Tool) && mime_type.starts_with("image/") =>
+            {
+                Some(Ok(json!({
+                    "type":"input_image",
+                    "detail":"auto",
+                    "image_url":format!("data:{mime_type};base64,{}", STANDARD.encode(data)),
+                })))
+            }
+            ContentPart::File {
+                mime_type,
+                filename,
+                data,
+            } if *role == Role::User
+                && mime_type.eq_ignore_ascii_case("application/pdf")
+                && !data.is_empty() =>
+            {
+                let filename = filename
+                    .as_deref()
+                    .and_then(crate::model::attachment_filename)
+                    .unwrap_or_else(|| "attachment.pdf".into());
+                Some(Ok(json!({
+                    "type":"input_file",
+                    "filename":filename,
+                    "file_data":format!("data:application/pdf;base64,{}", STANDARD.encode(data)),
+                })))
+            }
+            ContentPart::File { .. } | ContentPart::Image { .. } => {
+                Some(Ok(json!({"type":text_type, "text":part.file_notice()})))
+            }
         })
         .collect()
 }
@@ -619,6 +644,71 @@ mod tests {
         model::{ModelSpec, ProviderReplayState, ToolResultContent},
         provider::tests::{collect_sse, invocation, sse_events},
     };
+
+    #[test]
+    fn responses_only_send_pdf_bytes_for_user_messages() {
+        let pdf = ContentPart::File {
+            mime_type: "application/pdf".into(),
+            filename: Some("https://example.invalid/private/report.pdf?download=1".into()),
+            data: b"%PDF-1.7".to_vec(),
+        };
+        let audio = ContentPart::File {
+            mime_type: "audio/mpeg".into(),
+            filename: None,
+            data: b"ID3".to_vec(),
+        };
+        let video = ContentPart::File {
+            mime_type: "video/mp4".into(),
+            filename: None,
+            data: b"video bytes".to_vec(),
+        };
+        let messages = [
+            ProjectedMessage {
+                message_id: "user".into(),
+                role: Role::User,
+                content: ProjectedContent::Parts(vec![pdf.clone(), audio.clone(), video.clone()]),
+            },
+            ProjectedMessage {
+                message_id: "tool".into(),
+                role: Role::Tool,
+                content: ProjectedContent::ToolResult(ToolResultContent {
+                    call_id: "call".into(),
+                    name: "read".into(),
+                    content: String::new(),
+                    is_error: false,
+                    image: None,
+                    provider_parts: vec![
+                        pdf.clone(),
+                        ContentPart::Image {
+                            mime_type: "image/gif".into(),
+                            data: b"GIF89a".to_vec(),
+                        },
+                    ],
+                }),
+            },
+        ];
+        let input = responses_input(&messages).unwrap();
+        assert_eq!(
+            input[0]["content"],
+            json!([
+                {"type":"input_file", "filename":"attachment.pdf", "file_data":"data:application/pdf;base64,JVBERi0xLjc="},
+                {"type":"input_text", "text":audio.file_notice()},
+                {"type":"input_text", "text":video.file_notice()},
+            ])
+        );
+        assert_eq!(
+            input[1]["output"],
+            json!([
+                {"type":"input_text", "text":pdf.file_notice()},
+                {"type":"input_image", "detail":"auto", "image_url":"data:image/gif;base64,R0lGODlh"},
+            ])
+        );
+        assert!(!json!(input).to_string().contains("example.invalid"));
+        assert_eq!(
+            responses_content(&Role::Assistant, std::slice::from_ref(&pdf)).unwrap(),
+            vec![json!({"type":"output_text", "text":pdf.file_notice()})]
+        );
+    }
 
     #[tokio::test]
     async fn responses_merge_tool_deltas_and_final_output_once() {

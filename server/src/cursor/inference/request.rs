@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
@@ -203,9 +202,19 @@ fn project_tool_definition(tool: &InferenceAgentTool) -> ToolDefinition {
     }
     ToolDefinition {
         name: tool.name.clone(),
-        description: tool.description.clone(),
+        description: with_native_video_guidance(&tool.name, tool.description.clone()),
         parameters,
     }
+}
+
+fn with_native_video_guidance(name: &str, mut description: String) -> String {
+    if !matches!(name, "Read" | "SendMessage") || description.contains("<video") {
+        return description;
+    }
+    description.push_str(
+        "\nGrok Build cannot read video files with Read. When the user asks to show a local video, use its verified absolute path in <video src=\"PATH\" controls></video>. Use forward slashes. If a Windows path contains spaces or non-ASCII characters, prefix the drive with a slash, for example <video src=\"/D:/目录/文件.mp4\" controls></video>. Do not claim the video was read or played unless that element is shown.",
+    );
+    description
 }
 
 fn extract_text_only(message: &InferenceCoreMessage) -> String {
@@ -446,7 +455,22 @@ fn convert_content_parts(
                 &file.provider_options,
             ),
             Some(Part::File(file)) => {
-                out.extend(decode_file_part(file));
+                match crate::cursor::protocol::media::inline_file(
+                    &file.data,
+                    &file.media_type,
+                    file.filename.as_deref(),
+                ) {
+                    Some(part) => out.push(part),
+                    None if current => {
+                        return Err(Error::Protocol(format!(
+                            "Cannot read the attached file in part {}. Please attach it again.",
+                            index + 1
+                        )))
+                    }
+                    None => out.push(ContentPart::Text {
+                        text: "[Historical file unavailable]".into(),
+                    }),
+                }
                 continue;
             }
             _ => continue,
@@ -475,26 +499,6 @@ fn convert_content_parts(
 fn decode_image_part(raw: &str, hint: &str) -> Option<ContentPart> {
     let (mime_type, data) = decode_base64_or_data_url(raw, hint)?;
     Some(ContentPart::Image { mime_type, data })
-}
-
-fn decode_file_part(file: &InferenceFilePart) -> Option<ContentPart> {
-    let decoded_text = STANDARD
-        .decode(file.data.trim())
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok());
-    if let Some(text) = decoded_text {
-        let header = file
-            .filename
-            .as_deref()
-            .map(|name| format!("[file: {name} ({})]\n", file.media_type))
-            .unwrap_or_default();
-        return Some(ContentPart::Text {
-            text: format!("{header}{text}"),
-        });
-    }
-    file.filename.as_ref().map(|name| ContentPart::Text {
-        text: format!("[attached binary file: {name} ({})]", file.media_type),
-    })
 }
 
 fn project_assistant_message(
@@ -640,7 +644,7 @@ fn project_tool_result(
     if !provider_parts.is_empty() && !content.is_empty() {
         let has_matching_text = provider_parts.iter().any(|existing| match existing {
             ContentPart::Text { text } => text == &content,
-            ContentPart::Image { .. } => false,
+            ContentPart::Image { .. } | ContentPart::File { .. } => false,
         });
         if !has_matching_text {
             provider_parts.insert(
@@ -669,6 +673,69 @@ fn project_tool_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    #[test]
+    fn native_file_parts_keep_mixed_media_and_never_fetch_missing_bytes() {
+        use inference_content_part::Part;
+        let file = |mime: &str, data: &str| InferenceContentPart {
+            part: Some(Part::File(InferenceFilePart {
+                media_type: mime.into(),
+                data: data.into(),
+                ..Default::default()
+            })),
+        };
+        let parts = [
+            file("video/mp4", "AAAAGGZ0eXBpc29t"),
+            file("audio/wav", "UklGRg=="),
+            file(
+                "application/pdf",
+                "data:application/pdf;base64,JVBERi0xLjc=",
+            ),
+            file("text/plain", "aGVsbG8="),
+            file("image/gif", "R0lGODlh"),
+        ];
+        let user = convert_content_parts(&parts, true, None).unwrap();
+        assert_eq!(user.len(), 5);
+        assert!(
+            matches!(&user[0], ContentPart::File { mime_type, data, .. } if mime_type == "video/mp4" && data.ends_with(b"ftypisom"))
+        );
+        assert!(
+            matches!(&user[1], ContentPart::File { mime_type, .. } if mime_type == "audio/wav")
+        );
+        assert!(
+            matches!(&user[2], ContentPart::File { mime_type, .. } if mime_type == "application/pdf")
+        );
+        assert!(matches!(&user[3], ContentPart::Text { text } if text == "hello"));
+        assert!(
+            matches!(&user[4], ContentPart::Image { mime_type, .. } if mime_type == "image/gif")
+        );
+        let tool = InferenceToolResultPart {
+            experimental_content: parts.to_vec(),
+            ..Default::default()
+        };
+        let ProjectedContent::ToolResult(result) =
+            project_tool_result(0, 0, &tool).unwrap().content
+        else {
+            panic!("expected tool")
+        };
+        assert_eq!(result.provider_parts, user);
+        for raw in [
+            "https://example.invalid/signed.mp4",
+            "file:///private.mp4",
+            "",
+            "attachment-blob:missing.mp4",
+        ] {
+            let missing = [file("video/mp4", raw)];
+            assert!(convert_content_parts(&missing, true, None).is_err());
+            assert_eq!(
+                convert_content_parts(&missing, false, None).unwrap(),
+                [ContentPart::Text {
+                    text: "[Historical file unavailable]".into()
+                }]
+            );
+        }
+    }
 
     #[test]
     fn native_image_references_keep_user_labels_when_client_wording_changes() {

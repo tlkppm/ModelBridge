@@ -60,6 +60,45 @@ pub enum ContentPart {
         #[serde(with = "base64_bytes")]
         data: Vec<u8>,
     },
+    File {
+        mime_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+        #[serde(with = "base64_bytes")]
+        data: Vec<u8>,
+    },
+}
+
+impl ContentPart {
+    pub(crate) fn file_notice(&self) -> String {
+        let Self::File {
+            mime_type,
+            filename,
+            ..
+        } = self
+        else {
+            return "[Attachment unavailable]".into();
+        };
+        let name = filename.as_deref().and_then(attachment_filename);
+        let label = name.as_deref().unwrap_or("file");
+        format!("[Attached {label} ({mime_type}). This model connection did not receive the file contents. Do not claim to have inspected them.]")
+    }
+}
+
+pub(crate) fn attachment_filename(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.contains(['?', '#']) || raw.contains("://") || raw.starts_with("data:") {
+        return None;
+    }
+    let name = raw.rsplit(['/', '\\']).next()?.trim();
+    if matches!(name, "" | "." | "..")
+        || name.len() > 255
+        || name.contains(['<', '>', '"', ':'])
+        || name.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(name.to_owned())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -74,6 +74,20 @@ fn estimate_parts_tokens(parts: &[ContentPart]) -> u64 {
             ContentPart::Image { mime_type, .. } => {
                 TOKENS_PER_IMAGE.saturating_add(estimate_text_tokens(mime_type))
             }
+            ContentPart::File {
+                mime_type,
+                filename,
+                data,
+            } => {
+                let metadata = estimate_text_tokens(mime_type).saturating_add(
+                    estimate_text_tokens(filename.as_deref().unwrap_or_default()),
+                );
+                if mime_type.starts_with("video/") {
+                    estimate_text_tokens(&part.file_notice())
+                } else {
+                    metadata.saturating_add((data.len() as u64).div_ceil(4))
+                }
+            }
         };
         total.saturating_add(tokens)
     })

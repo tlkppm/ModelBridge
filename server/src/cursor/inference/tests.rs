@@ -819,6 +819,86 @@ async fn end_to_end_session_streams_rich_turn_replays_state_and_handles_subagent
 }
 
 #[tokio::test]
+async fn native_video_and_image_replies_match_live_text_saved_parts_and_send_message() {
+    use inference_stream_response::Response;
+    use run_inference_server_message::Message as Server;
+    let chunks = [
+        "Before\n\n<vid",
+        "eo src=\"D:/media/示例 (1).mp4\" controls></vi",
+        "deo>\n\n![cover](</work/cover.png>)",
+    ];
+    let text = chunks.concat();
+    let args = json!({"message":text}).to_string();
+    for send_message in [false, true] {
+        let mut events = vec![ModelEvent::Start {
+            model_call_id: "media".into(),
+        }];
+        if send_message {
+            events.push(ModelEvent::ToolCallStart {
+                index: 0,
+                call_id: "show".into(),
+                name: "SendMessage".into(),
+            });
+            let split = args.find("mp4").unwrap();
+            for delta in [&args[..split], &args[split..]] {
+                events.push(ModelEvent::ToolCallArgumentsDelta {
+                    index: 0,
+                    delta: delta.into(),
+                });
+            }
+            events.push(ModelEvent::ToolCallEnd { index: 0 });
+            events.push(ModelEvent::Done(FinishReason::ToolUse));
+        } else {
+            events.push(ModelEvent::TextStart);
+            events.extend(chunks.map(|chunk| ModelEvent::TextDelta(chunk.into())));
+            events.push(ModelEvent::TextEnd);
+            events.push(ModelEvent::Done(FinishReason::Stop));
+        }
+        let mut live = String::new();
+        let mut tool_args = String::new();
+        let mut saved = None;
+        super::response::stream_provider_invocation(
+            "media".into(),
+            "local".into(),
+            4096,
+            Box::pin(stream::iter(events.into_iter().map(Ok))),
+            Arc::new(ReplayStateCache::default()),
+            |event| {
+                if let Server::InvocationResponse(frame) = event {
+                    match frame.response.and_then(|message| message.response) {
+                        Some(Response::TextPart(part)) => live.push_str(&part.text),
+                        Some(Response::ToolCallPart(part)) if !part.is_complete => {
+                            tool_args.push_str(&part.args)
+                        }
+                        Some(Response::ResponseInfo(info)) => {
+                            saved = info.messages.into_iter().next()
+                        }
+                        _ => {}
+                    }
+                }
+                true
+            },
+            CancellationToken::new(),
+        )
+        .await;
+        let saved = saved.unwrap();
+        if send_message {
+            assert!(live.is_empty());
+            assert_eq!(tool_args, args);
+            assert_eq!(saved.tool_calls.len(), 1);
+            assert_eq!(
+                saved.tool_calls[0].raw_tool_call_args.as_deref(),
+                Some(args.as_str())
+            );
+        } else {
+            assert_eq!(live, text);
+            assert_eq!(saved.content.as_deref(), Some(text.as_str()));
+            assert_eq!(saved.assistant_text_parts.concat(), text);
+        }
+    }
+}
+
+#[tokio::test]
 async fn upstream_failures_end_the_invocation_once_with_native_display_details() {
     use crate::cursor::protocol::inference::run_inference_server_message::Message as Payload;
 
@@ -1139,7 +1219,10 @@ async fn native_inference_leaves_tool_descriptions_history_and_display_to_the_cl
             panic!("expected image result")
         };
         if native {
-            assert_eq!(request.prompt.tools[0].description, "Native SendMessage");
+            assert!(request.prompt.tools[0]
+                .description
+                .starts_with("Native SendMessage"));
+            assert!(request.prompt.tools[0].description.contains("<video"));
             assert_eq!(result.content, original);
             assert_eq!(live, "Ready");
         } else {

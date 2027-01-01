@@ -11,7 +11,7 @@ use crate::{
     config::ProviderConfig,
     model::{
         ContentPart, ModelInvocation, ModelLatency, ProjectedContent, ProjectedMessage, Role,
-        ToolCallContent, Usage,
+        ToolCallContent, ToolResultContent, Usage,
     },
     Error, Result,
 };
@@ -255,7 +255,8 @@ fn openai_chat_messages(instructions: &str, messages: &[ProjectedMessage]) -> Re
     if !instructions.is_empty() {
         output.push(json!({"role": "system", "content": instructions}));
     }
-    for message in messages {
+    let mut tool_images = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
         let mut value = Map::new();
         value.insert(
             "role".into(),
@@ -310,49 +311,102 @@ fn openai_chat_messages(instructions: &str, messages: &[ProjectedMessage]) -> Re
             ProjectedContent::ToolResult(result) => {
                 value.insert(
                     "content".into(),
-                    if result.provider_parts.is_empty() {
-                        Value::String(result.content.clone())
-                    } else {
-                        chat_content(&Role::User, &result.provider_parts)?
-                    },
+                    chat_tool_content(result, &mut tool_images),
                 );
                 value.insert("tool_call_id".into(), Value::String(result.call_id.clone()));
             }
         }
         output.push(Value::Object(value));
+        if !tool_images.is_empty()
+            && !messages
+                .get(index + 1)
+                .is_some_and(|next| next.role == Role::Tool)
+        {
+            let mut images = json!({"role":"user"});
+            images["content"] = Value::Array(std::mem::take(&mut tool_images));
+            output.push(images);
+        }
     }
     Ok(output)
 }
 
-fn chat_content(_role: &Role, parts: &[ContentPart]) -> Result<Value> {
+fn chat_image(mime_type: &str, data: &[u8]) -> Value {
+    json!({
+        "type":"image_url",
+        "image_url":{"url":format!("data:{mime_type};base64,{}", STANDARD.encode(data))},
+    })
+}
+
+fn chat_tool_content(result: &ToolResultContent, images: &mut Vec<Value>) -> Value {
+    if result.provider_parts.is_empty() {
+        return Value::String(result.content.clone());
+    }
     let mut text = String::new();
-    let mut only_text = true;
-    for part in parts {
+    let mut image_index = 0;
+    for part in &result.provider_parts {
         match part {
-            ContentPart::Text { text: part } => text.push_str(part),
-            ContentPart::Image { .. } => {
-                only_text = false;
-                break;
+            ContentPart::Text { text: value } => text.push_str(value),
+            ContentPart::Image { mime_type, data } if mime_type.starts_with("image/") => {
+                image_index += 1;
+                let label = format!("[Tool result {} image {image_index}]", result.call_id);
+                text.push_str(&label);
+                images.push(json!({"type":"text", "text":label}));
+                images.push(chat_image(mime_type, data));
+            }
+            ContentPart::File { .. } | ContentPart::Image { .. } => {
+                text.push_str(&part.file_notice())
             }
         }
     }
-    if only_text {
+    Value::String(text)
+}
+
+fn chat_content(role: &Role, parts: &[ContentPart]) -> Result<Value> {
+    if *role != Role::User
+        || parts
+            .iter()
+            .all(|part| matches!(part, ContentPart::Text { .. }))
+    {
+        let mut text = String::new();
+        for part in parts {
+            match part {
+                ContentPart::Text { text: value } => text.push_str(value),
+                ContentPart::File { .. } | ContentPart::Image { .. } => {
+                    text.push_str(&part.file_notice())
+                }
+            }
+        }
         return Ok(Value::String(text));
     }
     Ok(Value::Array(
         parts
             .iter()
             .map(|part| match part {
-                ContentPart::Text { text } => Ok(json!({"type":"text", "text":text})),
-                ContentPart::Image { mime_type, data } => Ok(json!({
-                    "type":"image_url",
-                    "image_url":{"url":format!(
-                        "data:{mime_type};base64,{}",
-                        STANDARD.encode(data)
-                    )},
-                })),
+                ContentPart::Text { text } => json!({"type":"text", "text":text}),
+                ContentPart::Image { mime_type, data } if mime_type.starts_with("image/") => chat_image(mime_type, data),
+                ContentPart::File { mime_type, filename, data }
+                    if mime_type.eq_ignore_ascii_case("application/pdf") && !data.is_empty() => {
+                    let filename = filename.as_deref().and_then(crate::model::attachment_filename)
+                        .unwrap_or_else(|| "attachment.pdf".into());
+                    json!({
+                        "type":"file",
+                        "file":{
+                            "filename":filename,
+                            "file_data":format!("data:application/pdf;base64,{}", STANDARD.encode(data)),
+                        },
+                    })
+                }
+                ContentPart::File { mime_type, data, .. }
+                    if !data.is_empty() && matches!(mime_type.as_str(), "audio/wav" | "audio/mpeg") => json!({
+                    "type":"input_audio",
+                    "input_audio":{
+                        "data":STANDARD.encode(data),
+                        "format":if mime_type == "audio/wav" { "wav" } else { "mp3" },
+                    },
+                }),
+                ContentPart::File { .. } | ContentPart::Image { .. } => json!({"type":"text", "text":part.file_notice()}),
             })
-            .collect::<Result<Vec<_>>>()?,
+            .collect(),
     ))
 }
 
@@ -459,6 +513,103 @@ mod tests {
         model::ModelSpec,
         provider::tests::{collect_sse, invocation, mock_provider, sse_events},
     };
+
+    #[test]
+    fn chat_preserves_user_part_order_and_encodes_pdf_and_audio_inline() {
+        let file = |mime: &str, bytes: &[u8]| ContentPart::File {
+            mime_type: mime.into(),
+            filename: None,
+            data: bytes.to_vec(),
+        };
+        let parts = [
+            ContentPart::Text {
+                text: "Inspect".into(),
+            },
+            ContentPart::File {
+                mime_type: "application/pdf".into(),
+                filename: Some(r"private\report.pdf".into()),
+                data: b"%PDF-1.7".to_vec(),
+            },
+            file("audio/wav", b"RIFF0000WAVE"),
+            file("audio/mpeg", b"ID3"),
+            file("video/mp4", b"video bytes"),
+            file("audio/ogg", b"OggS"),
+            file("application/pdf", b""),
+            ContentPart::Image {
+                mime_type: "image/gif".into(),
+                data: b"GIF89a".to_vec(),
+            },
+        ];
+        assert_eq!(
+            chat_content(&Role::User, &parts).unwrap(),
+            json!([
+                {"type":"text", "text":"Inspect"},
+                {"type":"file", "file":{"filename":"report.pdf", "file_data":"data:application/pdf;base64,JVBERi0xLjc="}},
+                {"type":"input_audio", "input_audio":{"format":"wav", "data":"UklGRjAwMDBXQVZF"}},
+                {"type":"input_audio", "input_audio":{"format":"mp3", "data":"SUQz"}},
+                {"type":"text", "text":parts[4].file_notice()},
+                {"type":"text", "text":parts[5].file_notice()},
+                {"type":"text", "text":parts[6].file_notice()},
+                {"type":"image_url", "image_url":{"url":"data:image/gif;base64,R0lGODlh"}},
+            ])
+        );
+    }
+
+    #[test]
+    fn chat_preserves_images_after_parallel_tool_results_and_keeps_files_as_notices() {
+        let image = ContentPart::Image {
+            mime_type: "image/gif".into(),
+            data: b"GIF89a".to_vec(),
+        };
+        let parts = vec![
+            ContentPart::Text {
+                text: "result".into(),
+            },
+            ContentPart::File {
+                mime_type: "audio/wav".into(),
+                filename: None,
+                data: b"RIFF0000WAVE".to_vec(),
+            },
+            ContentPart::File {
+                mime_type: "application/pdf".into(),
+                filename: None,
+                data: b"%PDF-1.7".to_vec(),
+            },
+            image.clone(),
+        ];
+        let expected = format!(
+            "result{}{}[Tool result first image 1]",
+            parts[1].file_notice(),
+            parts[2].file_notice()
+        );
+        let tool = |call_id: &str, provider_parts| ProjectedMessage {
+            message_id: call_id.into(),
+            role: Role::Tool,
+            content: ProjectedContent::ToolResult(ToolResultContent {
+                call_id: call_id.into(),
+                name: "read".into(),
+                content: String::new(),
+                is_error: false,
+                image: None,
+                provider_parts,
+            }),
+        };
+        let history = [tool("first", parts), tool("second", vec![image])];
+        let messages = openai_chat_messages("", &history).unwrap();
+        assert_eq!(
+            messages,
+            vec![
+                json!({"role":"tool", "tool_call_id":"first", "content":expected}),
+                json!({"role":"tool", "tool_call_id":"second", "content":"[Tool result second image 1]"}),
+                json!({"role":"user", "content":[
+                    {"type":"text", "text":"[Tool result first image 1]"},
+                    {"type":"image_url", "image_url":{"url":"data:image/gif;base64,R0lGODlh"}},
+                    {"type":"text", "text":"[Tool result second image 1]"},
+                    {"type":"image_url", "image_url":{"url":"data:image/gif;base64,R0lGODlh"}},
+                ]}),
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn chat_keeps_choice_zero_tool_fragments_and_one_usage_after_finish() {

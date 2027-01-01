@@ -511,25 +511,30 @@ fn task_attachments(call: &ToolCall) -> Option<pb::SelectedContext> {
     let paths = call.arguments.get("file_attachments")?.as_array()?;
     let mut context = pb::SelectedContext::default();
     for path in paths.iter().filter_map(Value::as_str) {
-        let extension = std::path::Path::new(path)
-            .extension()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if matches!(extension.as_str(), "mp4" | "mov" | "webm" | "mkv") {
+        let Some(filename) = crate::model::attachment_filename(path) else {
+            continue;
+        };
+        let mime =
+            crate::cursor::protocol::media::path_mime(path).unwrap_or("application/octet-stream");
+        if mime.starts_with("video/") {
             context.selected_videos.push(pb::SelectedVideo {
                 path: path.into(),
-                filename: std::path::Path::new(path)
-                    .file_name()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .unwrap_or_default()
-                    .into(),
+                filename,
+                mime_type: mime.into(),
                 materialize_to_filesystem: true,
                 ..Default::default()
             });
-        } else {
+        } else if mime.starts_with("image/") {
             context.selected_images.push(pb::SelectedImage {
                 path: path.into(),
+                mime_type: mime.into(),
+                ..Default::default()
+            });
+        } else {
+            context.selected_documents.push(pb::SelectedDocument {
+                path: path.into(),
+                filename,
+                mime_type: mime.into(),
                 ..Default::default()
             });
         }
@@ -579,6 +584,29 @@ mod tests {
     use crate::cursor::protocol::proto::agent::v1 as pb;
     use crate::cursor::tools::runtime::ExecContext;
     use crate::model::ToolCall;
+
+    #[test]
+    fn task_keeps_media_types_and_basenames_across_platforms() {
+        let call = ToolCall {
+            index: 0,
+            call_id: "task".into(),
+            model_call_id: "model".into(),
+            name: "Task".into(),
+            arguments_text: String::new(),
+            arguments: json!({"file_attachments": [r"D:\media\示例 (1).MP4", "/work/demo.webm", "/work/sample.m4v", "/work/cover.png", "/work/info.pdf", "/work/sound.wav"]}),
+            argument_error: None,
+        };
+        let context = super::task_attachments(&call).unwrap();
+        assert_eq!(context.selected_videos.len(), 3);
+        assert_eq!(context.selected_videos[0].filename, "示例 (1).MP4");
+        assert_eq!(context.selected_videos[0].mime_type, "video/mp4");
+        assert_eq!(context.selected_videos[1].mime_type, "video/webm");
+        assert_eq!(context.selected_images.len(), 1);
+        assert_eq!(context.selected_images[0].path, "/work/cover.png");
+        assert_eq!(context.selected_documents.len(), 2);
+        assert_eq!(context.selected_documents[0].mime_type, "application/pdf");
+        assert_eq!(context.selected_documents[1].mime_type, "audio/wav");
+    }
 
     #[test]
     fn bash_is_encoded_as_a_shell_exec_request() {

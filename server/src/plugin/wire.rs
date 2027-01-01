@@ -94,23 +94,30 @@ fn wire_parts(parts: &[ContentPart]) -> Vec<serde_json::Value> {
         .iter()
         .map(|part| match part {
             ContentPart::Text { text } => serde_json::json!({ "type": "text", "text": text }),
-            ContentPart::Image { mime_type, data } => serde_json::json!({
-                "type": "image",
-                "mediaType": mime_type,
-                "dataBase64": STANDARD.encode(data),
-            }),
+            ContentPart::Image { mime_type, data } if mime_type.starts_with("image/") => {
+                serde_json::json!({
+                    "type": "image",
+                    "mediaType": mime_type,
+                    "dataBase64": STANDARD.encode(data),
+                })
+            }
+            ContentPart::File { .. } | ContentPart::Image { .. } => {
+                serde_json::json!({ "type": "text", "text": part.file_notice() })
+            }
         })
         .collect()
 }
 
 fn joined_text(parts: &[ContentPart]) -> String {
-    parts
-        .iter()
-        .filter_map(|part| match part {
-            ContentPart::Text { text } => Some(text.as_str()),
-            ContentPart::Image { .. } => None,
-        })
-        .collect()
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            ContentPart::Text { text: value } => text.push_str(value),
+            ContentPart::File { .. } => text.push_str(&part.file_notice()),
+            ContentPart::Image { .. } => {}
+        }
+    }
+    text
 }
 
 /// 把插件发出的标准化事件解析为核心 ModelEvent。
@@ -204,6 +211,63 @@ mod tests {
     use crate::model::{
         ModelRequest, ModelSpec, ProjectedContent, PromptSpec, ToolCallContent, ToolResultContent,
     };
+
+    #[test]
+    fn plugin_files_become_text_notices_without_media_or_locations() {
+        for mime in ["application/pdf", "audio/wav", "video/mp4"] {
+            let file = ContentPart::File {
+                mime_type: mime.into(),
+                filename: Some("https://example.invalid/private/file?download=1".into()),
+                data: b"video bytes".to_vec(),
+            };
+            let notice = file.file_notice();
+            assert!(!notice.contains("example.invalid"));
+            let parts = [
+                ContentPart::Text {
+                    text: "Read".into(),
+                },
+                file,
+            ];
+            assert_eq!(
+                wire_parts(&parts),
+                vec![
+                    serde_json::json!({"type":"text", "text":"Read"}),
+                    serde_json::json!({"type":"text", "text":notice}),
+                ]
+            );
+            assert_eq!(joined_text(&parts), format!("Read{notice}"));
+        }
+        let video = ContentPart::Image {
+            mime_type: "video/mp4".into(),
+            data: b"video bytes".to_vec(),
+        };
+        let notice = video.file_notice();
+        let tool = ProjectedMessage {
+            message_id: "result".into(),
+            role: Role::Tool,
+            content: ProjectedContent::ToolResult(ToolResultContent {
+                call_id: "call".into(),
+                name: "read".into(),
+                content: String::new(),
+                is_error: false,
+                image: None,
+                provider_parts: vec![
+                    video,
+                    ContentPart::Image {
+                        mime_type: "image/gif".into(),
+                        data: b"GIF89a".to_vec(),
+                    },
+                ],
+            }),
+        };
+        assert_eq!(
+            wire_message(&tool).unwrap()["parts"],
+            serde_json::json!([
+                {"type":"text", "text":notice},
+                {"type":"image", "mediaType":"image/gif", "dataBase64":"R0lGODlh"},
+            ])
+        );
+    }
 
     #[test]
     fn projects_history_into_wire_messages() {

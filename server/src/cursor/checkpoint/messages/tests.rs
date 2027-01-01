@@ -368,6 +368,64 @@ fn repeated_cursor_wire_ids_do_not_merge_distinct_tool_rounds() {
 }
 
 #[test]
+fn user_and_tool_history_round_trip_file_parts_without_exposing_paths_or_urls() {
+    let parts = json!([
+        {"type":"file","mediaType":"video/mp4","data":{"__type":"Uint8Array","hex":"000000186674797069736f6d"},"filename":"/private/demo.mp4"},
+        {"type":"text","text":"caption"},
+        {"type":"file","mimeType":"audio/wav","data":"UklGRg=="},
+        {"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0xLjc="}},
+        {"type":"file","mediaType":"video/mp4","data":"https://example.invalid/private.mp4"}
+    ]);
+    for wire in [
+        json!({"role":"user","content":parts}),
+        json!({"role":"tool","content":[{"type":"tool-result","toolCallId":"call","toolName":"Read","result":"caption","experimental_content":parts}]}),
+    ] {
+        let message = decode(&serde_json::to_vec(&wire).unwrap(), "media".into()).unwrap();
+        let parts = match &message.content {
+            MessageContent::Parts { parts } => parts,
+            MessageContent::ToolResult(tool) => &tool.provider_parts,
+            _ => panic!("expected media parts"),
+        };
+        assert_eq!(parts.len(), 5);
+        assert!(
+            matches!(&parts[0], ContentPart::File { filename, mime_type, data } if filename.as_deref()==Some("demo.mp4") && mime_type=="video/mp4" && data.ends_with(b"ftypisom"))
+        );
+        assert!(matches!(&parts[2], ContentPart::File { mime_type, .. } if mime_type=="audio/wav"));
+        assert!(
+            matches!(&parts[3], ContentPart::File { mime_type, .. } if mime_type=="application/pdf")
+        );
+        assert!(matches!(&parts[4], ContentPart::Text { text } if text.contains("unavailable")));
+        let projected = project_messages(std::slice::from_ref(&message)).unwrap();
+        let encoded = wire_message(&projected[0], "model", None).unwrap();
+        assert!(!encoded.to_string().contains("private"));
+        assert_eq!(
+            decode(&serde_json::to_vec(&encoded).unwrap(), "media".into()).unwrap(),
+            message
+        );
+    }
+}
+
+#[test]
+fn native_media_markup_round_trips_in_plain_and_segmented_replies() {
+    let video = r#"<video src="D:/media/示例 (1).mp4" controls></video>"#;
+    let intro = "Preview\n\n";
+    let text = format!("{intro}{video}");
+    for content in [
+        json!(text),
+        json!([{"type":"text", "text":intro}, {"type":"text", "text":video}]),
+    ] {
+        let wire = json!({"role":"assistant", "content":content});
+        let message = decode(&serde_json::to_vec(&wire).unwrap(), "reply".into()).unwrap();
+        assert!(
+            matches!(&message.content, MessageContent::Assistant { text: actual, .. } if actual == &text)
+        );
+        let projected = project_messages(&[message]).unwrap();
+        let encoded = wire_message(&projected[0], "model", None).unwrap();
+        assert_eq!(encoded["content"][0]["text"], text);
+    }
+}
+
+#[test]
 fn opaque_cursor_reasoning_signature_round_trips_without_decoding() {
     let signature = "opaque-url-safe_signature-value";
     let wire = json!({

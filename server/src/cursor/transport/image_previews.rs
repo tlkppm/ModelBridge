@@ -38,6 +38,11 @@ impl Provider for ImagePreviewProvider {
                 tool.description.push_str(
                     "\nWhen asked to show an existing local image, use Markdown image syntax with its verified absolute path, forward slashes and angle brackets. Never regenerate it or paste base64 for a preview.",
                 );
+                if !tool.description.contains("<video") {
+                    tool.description.push_str(
+                        "\nDo not use Read for a video. Show a requested local video with <video src=\"PATH\" controls></video>. Use forward slashes, and prefix a Windows drive with a slash when the path contains spaces or non-ASCII characters.",
+                    );
+                }
             }
         }
         if !can_generate {
@@ -68,7 +73,7 @@ fn saved_path(result: &ToolResultContent) -> Option<String> {
     saved_result_path(&result.content).or_else(|| {
         result.provider_parts.iter().find_map(|part| match part {
             ContentPart::Text { text } => saved_result_path(text),
-            ContentPart::Image { .. } => None,
+            ContentPart::Image { .. } | ContentPart::File { .. } => None,
         })
     })
 }

@@ -1,6 +1,7 @@
 //! Decodes Cursor checkpoint message data into canonical Messages.
-use crate::cursor::protocol::image::{
-    base64_bytes, blob_key, inline_image, json_bytes, UNAVAILABLE,
+use crate::cursor::protocol::{
+    image::{blob_key, inline_image, json_bytes, UNAVAILABLE},
+    media::{file_from_bytes, inline_file},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
@@ -63,6 +64,16 @@ pub(crate) fn decode_with_images(
             })
             .collect();
     }
+    let internal_id = if value.get("role").and_then(Value::as_str) == Some("assistant")
+        && value
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty())
+    {
+        format!("{internal_id}:text")
+    } else {
+        internal_id
+    };
     Ok(vec![decode_entry(&value, internal_id, None)?])
 }
 
@@ -252,12 +263,16 @@ fn decode_parts(
                             data.get(..11)
                                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
                                 || data.starts_with("inline-image/")
-                                || data.starts_with("attachment-blob:")
+                                || (data.starts_with("attachment-blob:")
+                                    && blob_key(data).is_some())
                         }) =>
             {
                 images.image(part, cursor_ref, parts.len())
             }
-            Some("file") => decode_file_part(part),
+            Some(
+                "file" | "input_file" | "document" | "video" | "audio" | "input_audio"
+                | "video_ref" | "audio_ref" | "file_ref",
+            ) => decode_file_part(part),
             _ if tool.is_some() => continue,
             Some(kind) => {
                 return Err(Error::Protocol(format!(
@@ -410,55 +425,48 @@ fn part_mime(part: &Value) -> &str {
 }
 
 fn decode_file_part(part: &Value) -> ContentPart {
-    let mime = part_mime(part);
+    let source = part
+        .get("source")
+        .or_else(|| part.get("input_audio"))
+        .unwrap_or(part);
+    let mime = match (part_mime(part), part_mime(source)) {
+        ("", "") => match source.get("format").and_then(Value::as_str) {
+            Some("mp3") => "audio/mpeg",
+            Some("wav") => "audio/wav",
+            _ => "",
+        },
+        ("", kind) | (kind, _) => kind,
+    };
     let filename = part
         .get("filename")
         .or_else(|| part.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if let Some(raw) = part.get("data") {
-        let bytes = if let Some(text) = raw.as_str() {
-            let trimmed = text.trim();
-            let (_, payload) = parse_data_url(trimmed);
-            base64_bytes(payload).unwrap_or_else(|| trimmed.as_bytes().to_vec())
-        } else {
-            json_bytes(raw).unwrap_or_default()
-        };
-        if let Ok(text) = String::from_utf8(bytes) {
-            if !text.is_empty() {
-                let header = filename
-                    .map(|name| format!("[file: {name}]\n"))
-                    .unwrap_or_default();
-                return ContentPart::Text {
-                    text: format!("{header}{text}"),
-                };
-            }
-        }
-    }
-    let label = filename.unwrap_or(if mime.is_empty() { "file" } else { mime });
-    ContentPart::Text {
-        text: format!("[attached file: {label}]"),
-    }
-}
-
-fn parse_data_url(raw: &str) -> (Option<&str>, &str) {
-    let Some(rest) = raw.strip_prefix("data:") else {
-        return (None, raw);
-    };
-    let Some((meta, data)) = rest.split_once(',') else {
-        return (None, raw);
-    };
-    let mime = meta
-        .split(';')
-        .next()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    (mime, data.trim())
+        .and_then(Value::as_str);
+    let raw = source.get("data").or_else(|| part.get("file_data"));
+    let file = raw
+        .filter(|_| part.get("note").is_none())
+        .and_then(|value| match value {
+            Value::String(encoded) => inline_file(encoded, mime, filename).or_else(|| {
+                if !mime.starts_with("text/")
+                    || encoded.trim().starts_with("data:")
+                    || encoded.contains("://")
+                {
+                    return None;
+                }
+                file_from_bytes(encoded.as_bytes().to_vec(), mime, filename)
+            }),
+            _ => file_from_bytes(json_bytes(value)?, mime, filename),
+        });
+    file.unwrap_or_else(|| ContentPart::Text {
+        text: "[Historical file unavailable]".into(),
+    })
 }
 
 fn decode_assistant(value: &Value, internal_id: &str) -> Result<MessageContent> {
-    let mut text = String::new();
+    let mut text = value
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     let mut thinking = String::new();
     let mut calls = Vec::new();
     let mut replay_state = None;

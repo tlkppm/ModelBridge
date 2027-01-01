@@ -94,10 +94,20 @@ impl CheckpointBuilder {
             };
             let root_id = format!("cursor-root:{}:{ordinal}", id.to_base64());
             for (mut message, pending) in messages::decode_with_images(&data, root_id)? {
-                if let MessageContent::ToolResult(tool) = &message.content {
-                    if !tool.provider_parts.is_empty() {
-                        message.message_id.push_str(":media");
+                let content_parts = match &message.content {
+                    MessageContent::ToolResult(tool) => {
+                        if !tool.provider_parts.is_empty() {
+                            message.message_id.push_str(":media");
+                        }
+                        tool.provider_parts.as_slice()
                     }
+                    MessageContent::Parts { parts } => parts.as_slice(),
+                    MessageContent::Assistant { .. } => &[],
+                };
+                if message.message_id.starts_with("cursor-root:") && content_parts.iter().any(|part| {
+                    matches!(part, ContentPart::File { .. }) || matches!(part, ContentPart::Text { text } if text == "[Historical file unavailable]")
+                }) {
+                    message.message_id.push_str(":files");
                 }
                 invalid_inline += pending.invalid_inline;
                 unavailable_references += pending.invalid_references;

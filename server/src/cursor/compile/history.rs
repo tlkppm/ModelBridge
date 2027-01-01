@@ -292,7 +292,7 @@ fn tool_result(tool: &pb::ConversationHistoryToolMessage) -> MessageContent {
         .iter()
         .filter_map(|part| match part {
             ContentPart::Text { text } => Some(text.as_str()),
-            ContentPart::Image { .. } => None,
+            ContentPart::Image { .. } | ContentPart::File { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n");

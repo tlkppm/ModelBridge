@@ -546,6 +546,12 @@ fn subagent_type(name: &str) -> pb::SubagentType {
         "bash" => Type::Bash(pb::SubagentTypeBash {}),
         "debug" => Type::Debug(pb::SubagentTypeDebug {}),
         "cursor-guide" | "cursorguide" => Type::CursorGuide(pb::SubagentTypeCursorGuide {}),
+        "watch-video" | "watch_video" | "watchvideo" => {
+            Type::WatchVideo(pb::SubagentTypeWatchVideo {})
+        }
+        "media-review" | "media_review" | "mediareview" => {
+            Type::MediaReview(pb::SubagentTypeMediaReview {})
+        }
         "computer-use" | "computeruse" => Type::ComputerUse(pb::SubagentTypeComputerUse {}),
         _ => Type::Custom(pb::SubagentTypeCustom { name: name.into() }),
     };
@@ -589,6 +595,23 @@ fn now_ms() -> u64 {
 mod tests {
     use super::tool_placeholder;
     use crate::cursor::protocol::proto::agent::v1 as pb;
+
+    #[test]
+    fn native_media_tasks_keep_the_client_subagent_type() {
+        use pb::subagent_type::Type;
+        assert!(matches!(
+            super::subagent_type("watch_video").r#type,
+            Some(Type::WatchVideo(_))
+        ));
+        assert!(matches!(
+            super::subagent_type("media-review").r#type,
+            Some(Type::MediaReview(_))
+        ));
+        assert!(matches!(
+            super::subagent_type("custom-media").r#type,
+            Some(Type::Custom(_))
+        ));
+    }
 
     #[test]
     fn bash_renders_as_a_shell_placeholder() {
